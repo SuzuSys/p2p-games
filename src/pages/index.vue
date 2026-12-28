@@ -14,6 +14,12 @@
         <chat />
       </v-container>
     </v-tabs-window-item>
+
+    <v-tabs-window-item :value="tabs.game">
+      <v-container class="overflow-y-auto ma-0" :fluid="true" :height="vMainHeight">
+        <modern-art />
+      </v-container>
+    </v-tabs-window-item>
   </v-tabs-window>
 
 </template>
@@ -24,11 +30,15 @@
   import FormRoom from '@/components/FormRoom.vue'
   import FormUsername from '@/components/FormUsername.vue'
   import JoinedUser from '@/components/JoinedUser.vue'
+  import ModernArt from '@/components/ModernArt.vue'
   import { tabs, useAppStore } from '@/stores/app'
+  import { useModernArtStore } from '@/stores/modernArt'
   import { useWindowSize } from '@/stores/windowsize'
   const windowSize = useWindowSize()
 
   const store = useAppStore()
+  // 別のタブを開いている間もゲームの同期と通知を続けるため、ここで有効にする
+  useModernArtStore()
 
   const vMainHeight = computed(
     () => windowSize.value.height - windowSize.value.headerHeight,

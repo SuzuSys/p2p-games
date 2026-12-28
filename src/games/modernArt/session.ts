@@ -1,0 +1,238 @@
+import { z } from 'zod'
+import { randomInt, sha256, shuffle } from '@/p2p/crypto'
+import { type Entry, sortEntries } from '@/p2p/entry'
+import { CARDS } from './cards'
+import { type Action, applyAction, createGame, currentOpenBid, type GameState, type Seat } from './engine'
+
+/**
+ * 署名付き行動ログから、モダンアートの進行状況を計算する。
+ *
+ * 山札の並びは最初の行動にそのまま含まれるため、ログを読めば全員の手札が分かる。
+ * (山札の暗号化で置き換える予定)
+ */
+
+const bidSchema = z.object({ seat: z.number(), amount: z.number() })
+
+const actionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('play'), slot: z.number(), card: z.number() }),
+  z.object({ type: z.literal('addSecond'), slot: z.number(), card: z.number() }),
+  z.object({ type: z.literal('declineSecond') }),
+  z.object({ type: z.literal('openBid'), amount: z.number(), target: bidSchema }),
+  z.object({ type: z.literal('openPass'), target: bidSchema }),
+  z.object({ type: z.literal('bid'), amount: z.number() }),
+  z.object({ type: z.literal('setPrice'), price: z.number() }),
+  z.object({ type: z.literal('buy') }),
+  z.object({ type: z.literal('pass') }),
+])
+
+const startSchema = z.object({
+  type: z.literal('start'),
+  game: z.literal('modernArt'),
+  version: z.literal(1),
+  players: z.array(z.object({ key: z.string(), name: z.string() })).min(3).max(5),
+  startSeat: z.number().int().min(0),
+  /** 山札の位置ごとのカード番号 */
+  deck: z.array(z.number()).length(CARDS.length),
+}).refine(({ players, startSeat, deck }) =>
+  startSeat < players.length
+  && new Set(players.map(player => player.key)).size === players.length
+  && CARDS.every((_, card) => deck.includes(card)))
+
+const payloadSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('accept') }),
+  z.object({ type: z.literal('action'), action: actionSchema }),
+  /** 入札額のハッシュ。全員分がそろってから reveal で金額を公開する */
+  z.object({ type: z.literal('commit'), hash: z.string() }),
+  z.object({ type: z.literal('reveal'), amount: z.number(), nonce: z.string() }),
+])
+
+export type Start = z.infer<typeof startSchema>
+export type Payload = z.infer<typeof payloadSchema>
+
+export interface HistoryItem {
+  seat: Seat
+  payload: Payload
+  /** 行き違いで無効になった */
+  stale: boolean
+}
+
+export interface GameView {
+  id: string
+  players: Start['players']
+  deck: number[]
+  accepted: boolean[]
+  /** inviting: 全員の参加を待っている。broken: 違反があり続行できない */
+  status: 'inviting' | 'active' | 'finished' | 'broken'
+  violation: string | null
+  state: GameState
+  /** 進行中の入札で、各席が出したハッシュ */
+  commits: (string | null)[]
+  history: HistoryItem[]
+  /** 参加者でない人が書き込んだ行動。ゲームには反映しない */
+  outsiders: string[]
+}
+
+export function createStart (players: Start['players']): Start {
+  return {
+    type: 'start',
+    game: 'modernArt',
+    version: 1,
+    players: shuffle(players),
+    startSeat: randomInt(players.length),
+    deck: shuffle(CARDS.map((_, card) => card)),
+  }
+}
+
+/** 別の人・別の競りのハッシュを使い回せないよう、対象を特定する値も含める */
+export function commitmentOf (view: GameView, seat: Seat, amount: number, nonce: string): Promise<string> {
+  return sha256(JSON.stringify([view.id, view.state.revealed.length, seat, amount, nonce]))
+}
+
+/** 行動ログからゲームの状況を計算する。ゲームとして読めなければ null */
+export async function replay (id: string, entries: readonly Entry[]): Promise<GameView | null> {
+  const [first, ...rest] = sortEntries(entries).ordered
+  if (!first || first.hash !== id) {
+    return null
+  }
+  const start = startSchema.safeParse(first.payload)
+  if (!start.success) {
+    return null
+  }
+  const { players, startSeat, deck } = start.data
+  const starter = players.findIndex(player => player.key === first.author)
+  if (starter === -1) {
+    return null
+  }
+
+  const view: GameView = {
+    id,
+    players,
+    deck,
+    accepted: players.map((_, seat) => seat === starter),
+    status: 'inviting',
+    violation: null,
+    state: createGame(players.length, startSeat),
+    commits: players.map(() => null),
+    history: [],
+    outsiders: [],
+  }
+  const lastHash = new Map([[first.author, first.hash]])
+
+  for (const entry of rest) {
+    const seat = players.findIndex(player => player.key === entry.author)
+    if (seat === -1) {
+      view.outsiders.push(entry.hash)
+      continue
+    }
+    const payload = payloadSchema.safeParse(entry.payload)
+    let violation: string | null
+    if (entry.prev !== (lastHash.get(entry.author) ?? null)) {
+      // 同じ人の行動は必ず一列に並ぶ。分岐していれば、人によって違う行動を見せている
+      violation = 'conflicting actions by the same player'
+    } else if (payload.success) {
+      violation = await step(view, seat, payload.data)
+    } else {
+      violation = 'unknown action'
+    }
+    if (violation !== null) {
+      view.status = 'broken'
+      view.violation = `${players[seat]!.name}: ${violation}`
+      break
+    }
+    lastHash.set(entry.author, entry.hash)
+  }
+  return view
+}
+
+/** view を1手進める。違反ならその理由を返す */
+async function step (view: GameView, seat: Seat, payload: Payload): Promise<string | null> {
+  if (payload.type === 'accept') {
+    if (view.accepted[seat]) {
+      return 'already joined'
+    }
+    view.accepted[seat] = true
+    if (view.accepted.every(Boolean)) {
+      view.status = 'active'
+    }
+    view.history.push({ seat, payload, stale: false })
+    return null
+  }
+  if (view.status === 'inviting') {
+    return 'the game has not started'
+  }
+
+  let action: Action
+  switch (payload.type) {
+    case 'commit': {
+      if (view.state.phase.type !== 'sealed') {
+        return 'not in sealed auction'
+      }
+      if (view.commits[seat] !== null) {
+        return 'already bid'
+      }
+      view.commits[seat] = payload.hash
+      view.history.push({ seat, payload, stale: false })
+      return null
+    }
+    case 'reveal': {
+      if (view.commits.includes(null)) {
+        return 'revealed a bid too early'
+      }
+      if (view.commits[seat] !== await commitmentOf(view, seat, payload.amount, payload.nonce)) {
+        return 'revealed bid does not match the committed one'
+      }
+      action = { type: 'sealedBid', amount: payload.amount }
+      break
+    }
+    case 'action': {
+      action = payload.action
+      if ((action.type === 'play' || action.type === 'addSecond') && view.deck[action.slot] !== action.card) {
+        return 'card does not match the deck'
+      }
+      break
+    }
+  }
+
+  const result = applyAction(view.state, seat, action)
+  if (result.status === 'violation') {
+    return result.reason
+  }
+  view.state = result.state
+  if (view.state.phase.type !== 'sealed') {
+    view.commits.fill(null)
+  }
+  if (view.state.phase.type === 'finished') {
+    view.status = 'finished'
+  }
+  view.history.push({ seat, payload, stale: result.status === 'stale' })
+  return null
+}
+
+/** 今、行動を待たれている席 */
+export function waitingSeats (view: GameView): Seat[] {
+  const seats = view.players.map((_, seat) => seat)
+  if (view.status === 'inviting') {
+    return seats.filter(seat => !view.accepted[seat])
+  }
+  if (view.status !== 'active') {
+    return []
+  }
+  const { phase } = view.state
+  switch (phase.type) {
+    case 'open': {
+      const high = currentOpenBid(view.state)!
+      return seats.filter(seat => seat !== high.seat && !phase.passes.some(pass =>
+        pass.seat === seat && pass.target.seat === high.seat && pass.target.amount === high.amount))
+    }
+    case 'sealed': {
+      const committing = view.commits.includes(null)
+      return seats.filter(seat => committing ? view.commits[seat] === null : phase.amounts[seat] === null)
+    }
+    case 'finished': {
+      return []
+    }
+    default: {
+      return [phase.turn]
+    }
+  }
+}

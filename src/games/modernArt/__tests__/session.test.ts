@@ -1,0 +1,236 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Peer, sync } from '@/p2p/__tests__/peers'
+import { type Entry, sealEntry } from '@/p2p/entry'
+import { CARDS } from '../cards'
+import { type Action, currentOpenBid, type Seat } from '../engine'
+import { commitmentOf, createStart, type GameView, type Payload, replay, type Start, waitingSeats } from '../session'
+
+let peers: Peer[] = []
+
+afterEach(() => {
+  for (const peer of peers.splice(0)) {
+    peer.log.close()
+  }
+})
+
+/** 席順に並んだ参加者と、開始済みのゲーム。最初の手番は席 0 */
+async function setup (count = 3, edit: (start: Start) => void = () => {}) {
+  peers = await Promise.all(Array.from({ length: count }, () => Peer.create()))
+  const start = createStart(peers.map((peer, i) => ({ key: peer.identity.publicKey, name: `P${i}` })))
+  start.players = peers.map((peer, i) => ({ key: peer.identity.publicKey, name: `P${i}` }))
+  start.startSeat = 0
+  edit(start)
+  const first = await peers[0]!.log.append(null, start, async () => {})
+  const id = first.hash
+  await settle(id, 1)
+  await Promise.all(peers.slice(1).map(peer => act(peer, id, { type: 'accept' })))
+  await settle(id, count)
+  return id
+}
+
+async function act (peer: Peer, id: string, payload: Payload): Promise<Entry> {
+  return peer.log.append(id, payload, async entries => {
+    const view = await replay(id, entries)
+    if (!view || view.status === 'broken') {
+      throw new Error(view?.violation ?? 'unreadable')
+    }
+  })
+}
+
+/** 全員に count 件の行動が届くまで同期する */
+async function settle (id: string, count: number): Promise<void> {
+  await vi.waitFor(() => {
+    // 再読み込みした人の行動は少し遅れて復元されるので、待つ間も同期を続ける
+    sync(...peers)
+    for (const peer of peers) {
+      expect(peer.log.entriesOf(id)).toHaveLength(count)
+    }
+  }, { interval: 1 })
+}
+
+async function viewOf (peer: Peer, id: string): Promise<GameView> {
+  return (await replay(id, peer.log.entriesOf(id)))!
+}
+
+const action = (value: Action): Payload => ({ type: 'action', action: value })
+
+/** 指定した競り形式のカードを席 0 の最初の手札にする */
+function dealFirst (kind: string) {
+  return (start: Start) => {
+    const at = start.deck.findIndex(card => CARDS[card]!.kind === kind)
+    const card = start.deck[at]!
+    start.deck[at] = start.deck[0]!
+    start.deck[0] = card
+  }
+}
+
+describe('開始', () => {
+  it('全員が参加するまで始まらない', async () => {
+    const id = await setup()
+    const entries = peers[0]!.log.entriesOf(id)
+    expect((await replay(id, entries))!.status).toBe('active')
+    const partial = (await replay(id, entries.slice(0, 2)))!
+    expect(partial.status).toBe('inviting')
+    expect(waitingSeats(partial)).toHaveLength(1)
+  })
+
+  it('山札に過不足があるゲームは読み込まない', async () => {
+    const [peer] = peers = [await Peer.create()]
+    const start = createStart(['a', 'b', peer!.identity.publicKey].map(key => ({ key, name: key })))
+    start.deck[0] = start.deck[1]!
+    const entry = await sealEntry(peer!.identity, { game: null, prev: null, heads: [], payload: start })
+    expect(await replay(entry.hash, [entry])).toBeNull()
+  })
+})
+
+describe('違反', () => {
+  it('手札と違うカードを出すとゲームが止まる', async () => {
+    const id = await setup()
+    const view = await viewOf(peers[0]!, id)
+    await expect(act(peers[0]!, id, action({ type: 'play', slot: 0, card: view.deck[1]! }))).rejects.toThrow('card does not match the deck')
+
+    // 検査を外したクライアントが書き込んだ場合
+    await peers[0]!.log.append(id, action({ type: 'play', slot: 0, card: view.deck[1]! }), async () => {})
+    await settle(id, 4)
+    const result = await viewOf(peers[1]!, id)
+    expect(result.status).toBe('broken')
+    expect(result.violation).toBe('P0: card does not match the deck')
+  })
+
+  it('人によって違う行動を見せると、分岐として検知する', async () => {
+    const id = await setup()
+    const { deck } = await viewOf(peers[0]!, id)
+    const entries = peers[0]!.log.entriesOf(id)
+    const links = { game: id, prev: id, heads: entries.slice(1).map(entry => entry.hash) }
+    const forks = await Promise.all([0, 1].map(slot => sealEntry(peers[0]!.identity, {
+      ...links, payload: action({ type: 'play', slot, card: deck[slot]! }),
+    })))
+    const view = await replay(id, [...entries, ...forks])
+    expect(view!.violation).toBe('P0: conflicting actions by the same player')
+  })
+
+  it('参加者でない人の行動は反映しない', async () => {
+    const id = await setup()
+    const outsider = await Peer.create()
+    const entries = peers[0]!.log.entriesOf(id)
+    const entry = await sealEntry(outsider.identity, { game: id, prev: null, heads: [], payload: action({ type: 'pass' }) })
+    outsider.log.close()
+    const view = await replay(id, [...entries, entry])
+    expect(view!.status).toBe('active')
+    expect(view!.outsiders).toEqual([entry.hash])
+  })
+})
+
+describe('入札', () => {
+  async function commitAll (id: string, amounts: number[]) {
+    const view = await viewOf(peers[0]!, id)
+    await act(peers[0]!, id, action({ type: 'play', slot: 0, card: view.deck[0]! }))
+    await settle(id, 4)
+    const now = await viewOf(peers[0]!, id)
+    await Promise.all(amounts.map(async (amount, seat) =>
+      act(peers[seat]!, id, { type: 'commit', hash: await commitmentOf(now, seat, amount, `n${seat}`) })))
+  }
+
+  it('全員が出してから公開し、最高額が落札する', async () => {
+    const id = await setup(3, dealFirst('sealed'))
+    await commitAll(id, [5, 30, 20])
+    await settle(id, 7)
+    await Promise.all([5, 30, 20].map((amount, seat) =>
+      act(peers[seat]!, id, { type: 'reveal', amount, nonce: `n${seat}` })))
+    await settle(id, 10)
+    const views = await Promise.all(peers.map(peer => viewOf(peer, id)))
+    expect(views[0]!.state.money).toEqual([130, 70, 100])
+    expect(views[0]!.commits).toEqual([null, null, null])
+    expect(views[1]).toEqual(views[0])
+    expect(views[2]).toEqual(views[0])
+  })
+
+  it('全員が出す前の公開と、出した額と違う公開は違反', async () => {
+    const id = await setup(3, dealFirst('sealed'))
+    await commitAll(id, [5, 30, 20])
+    await expect(act(peers[1]!, id, { type: 'reveal', amount: 30, nonce: 'n1' })).rejects.toThrow('too early')
+    await settle(id, 7)
+    await expect(act(peers[1]!, id, { type: 'reveal', amount: 31, nonce: 'n1' })).rejects.toThrow('does not match')
+  })
+})
+
+describe('通しプレイ', () => {
+  /** 待たれている人の行動を1つ決める */
+  async function choose (view: GameView, seat: Seat, rand: () => number): Promise<Payload> {
+    const { phase, money, hands } = view.state
+    const raise = (over: number) => over + 1 + Math.floor(rand() * 9)
+    switch (phase.type) {
+      case 'play': {
+        const slot = hands[seat]![Math.floor(rand() * hands[seat]!.length)]!
+        return action({ type: 'play', slot, card: view.deck[slot]! })
+      }
+      case 'addSecond': {
+        const slot = hands[seat]!.find(s => {
+          const card = CARDS[view.deck[s]!]!
+          return card.artist === CARDS[phase.card]!.artist && card.kind !== 'double'
+        })
+        return action(slot === undefined ? { type: 'declineSecond' } : { type: 'addSecond', slot, card: view.deck[slot]! })
+      }
+      case 'open': {
+        const target = currentOpenBid(view.state)!
+        const amount = raise(target.amount)
+        return action(rand() < 0.4 && amount <= money[seat]! ? { type: 'openBid', amount, target } : { type: 'openPass', target })
+      }
+      case 'onceAround': {
+        const amount = raise(phase.high.amount)
+        return action(rand() < 0.5 && amount <= money[seat]! ? { type: 'bid', amount } : { type: 'pass' })
+      }
+      case 'fixedPrice': {
+        if (phase.price === null) {
+          return action({ type: 'setPrice', price: Math.min(20, money[seat]!) })
+        }
+        return action(rand() < 0.5 && phase.price <= money[seat]! ? { type: 'buy' } : { type: 'pass' })
+      }
+      case 'sealed': {
+        const amount = seat * 5 % (money[seat]! + 1)
+        return view.commits.includes(null)
+          ? { type: 'commit', hash: await commitmentOf(view, seat, amount, 'n') }
+          : { type: 'reveal', amount, nonce: 'n' }
+      }
+      default: {
+        throw new Error('finished')
+      }
+    }
+  }
+
+  it('同時に行動しながら途中で再読み込みしても、全員が同じ結果で終わる', { timeout: 60_000 }, async () => {
+    let seed = 7
+    const rand = () => {
+      seed = (seed * 48_271) % 2_147_483_647
+      return seed / 2_147_483_647
+    }
+    const id = await setup(3)
+    let count = 3
+    for (let turn = 1; ; turn++) {
+      const view = await viewOf(peers[0]!, id)
+      if (view.status === 'finished') {
+        break
+      }
+      expect(view.violation).toBeNull()
+      // 待たれている全員が、互いの行動を見ずに同時に行動する
+      const seats = waitingSeats(view)
+      expect(seats.length).toBeGreaterThan(0)
+      const payloads: [Seat, Payload][] = []
+      for (const seat of seats) {
+        payloads.push([seat, await choose(view, seat, rand)])
+      }
+      await Promise.all(payloads.map(([seat, payload]) => act(peers[seat]!, id, payload)))
+      count += seats.length
+      if (turn % 40 === 0) {
+        const seat = turn / 40 % peers.length
+        peers[seat] = peers[seat]!.reload()
+      }
+      await settle(id, count)
+    }
+    const views = await Promise.all(peers.map(peer => viewOf(peer, id)))
+    expect(views[0]!.state.values).toHaveLength(4)
+    expect(views[1]).toEqual(views[0])
+    expect(views[2]).toEqual(views[0])
+    expect(peers.flatMap(peer => peer.alerts)).toEqual([])
+  })
+})

@@ -40,12 +40,15 @@ const awarenessStatusSchema = z.map(
   z.number(),
   z.object({
     user: awarenessLocalStateSchema,
+    /** ゲームの行動に署名する鍵。準備ができるまでは存在しない */
+    publicKey: z.string().optional(),
   }),
 )
 
 export const tabs = {
   home: 'Home',
   chat: 'Chat',
+  game: 'Game',
 } as const
 
 export const useAppStore = defineStore('app', () => {
