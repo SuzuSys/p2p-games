@@ -1,11 +1,12 @@
 import type { ColorType } from '@/plugins/vuetify'
 import type { Awareness } from 'y-protocols/awareness'
 import type { Doc } from 'yjs'
-import { getYjsDoc, syncedStore } from '@syncedstore/core'
+import { getYjsDoc, getYjsValue, syncedStore } from '@syncedstore/core'
 // Utilities
 import { defineStore } from 'pinia'
 import { ref, type Ref } from 'vue'
 import { WebrtcProvider } from 'y-webrtc'
+import { AbstractType, Array as yArray, Map as yMap } from 'yjs'
 import { z } from 'zod'
 
 const chatSchema = z.object({
@@ -58,6 +59,12 @@ export const useAppStore = defineStore('app', () => {
     })
     const yDoc = getYjsDoc(store)
 
+    const yChats = getYjsValue(store.chats)
+
+    yDoc.on('afterTransaction', tr => {
+      console.log(tr.changed)
+    })
+
     const provider = new WebrtcProvider(roomId, yDoc, {
       password,
       signaling: [import.meta.env.VITE_SIGNALING],
@@ -71,6 +78,12 @@ export const useAppStore = defineStore('app', () => {
     provider.on('peers', arg => {
       console.log(arg)
     })
+
+    if (yChats instanceof yArray) {
+      yChats.observe(event => {
+        console.log(event.changes.delta)
+      })
+    }
 
     const awareness = provider.awareness
 
@@ -96,10 +109,20 @@ export const useAppStore = defineStore('app', () => {
     } as z.infer<typeof awarenessLocalStateSchema>)
   }
 
+  const sendMessage = (msg: string) => {
+    if (room.value) {
+      const clientId = room.value.yDoc.clientID
+      room.value.store.chats.push({
+        from: clientId,
+        message: msg,
+      })
+    }
+  }
+
   const disconnectRoom = () => {
     room.value?.provider.destroy()
     room.value = undefined
   }
 
-  return { tab, username, users, room, snackbars, createRoom, changeUsername, disconnectRoom }
+  return { tab, username, users, room, snackbars, createRoom, sendMessage, changeUsername, disconnectRoom }
 })

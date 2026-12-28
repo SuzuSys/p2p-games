@@ -33,3 +33,8 @@
 
   const store = useAppStore()
 </script>
+
+<style lang="sass">
+html
+  overflow: hidden !important
+</style>

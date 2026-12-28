@@ -16,17 +16,14 @@
 
         <v-text-field
           v-model="password.value.value"
-          :append-inner-icon="visiblePass ? 'mdi-eye-off' : 'mdi-eye'"
           class="monospace-field"
           :counter="PASSWORD_MAX"
           density="compact"
           :disabled="!!store.room"
           :error-messages="password.errorMessage.value"
           hide-details="auto"
-          label="Password"
-          :type="visiblePass ? 'text' : 'password'"
+          label="Room key"
           variant="outlined"
-          @click:append-inner="visiblePass = !visiblePass"
         />
 
         <v-row class="justify-end space-x-4" no-gutters>
@@ -63,13 +60,10 @@
 <script setup lang="ts">
   import { toTypedSchema } from '@vee-validate/zod'
   import { useField, useForm } from 'vee-validate'
-  import { ref } from 'vue'
   import { z } from 'zod'
   import { useAppStore } from '@/stores/app'
 
   const store = useAppStore()
-
-  const visiblePass = ref(false)
 
   const ROOMID_MIN = 3
   const ROOMID_MAX = 16

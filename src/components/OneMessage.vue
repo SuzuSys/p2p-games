@@ -32,6 +32,6 @@
 
   const store = useAppStore()
 
-  const fromName = computed(() => store.users.get(from) || 'Left user')
+  const fromName = computed(() => store.users.get(from)?.user.username || 'Left user')
 
 </script>
