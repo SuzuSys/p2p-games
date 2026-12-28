@@ -6,8 +6,9 @@ import { getYjsDoc, getYjsValue, syncedStore } from '@syncedstore/core'
 import { defineStore } from 'pinia'
 import { ref, type Ref } from 'vue'
 import { WebrtcProvider } from 'y-webrtc'
-import { AbstractType, Array as yArray, Map as yMap } from 'yjs'
+import { Array as yArray } from 'yjs'
 import { z } from 'zod'
+import { describeChatViolation, detectChatViolations } from '@/utils/chatGuard'
 
 const chatSchema = z.object({
   from: z.number(),
@@ -28,6 +29,7 @@ interface RoomStore {
 interface Snackbar {
   text: string
   color: ColorType
+  timeout?: number
 }
 
 const awarenessLocalStateSchema = z.object({
@@ -80,8 +82,18 @@ export const useAppStore = defineStore('app', () => {
     })
 
     if (yChats instanceof yArray) {
-      yChats.observe(event => {
-        console.log(event.changes.delta)
+      yChats.observeDeep(events => {
+        const violations = detectChatViolations(yChats, events)
+        if (violations.length === 0) {
+          return
+        }
+
+        console.warn('Chat tampering detected', violations)
+        snackbars.value.push({
+          text: `Chat tampering detected: ${violations.map(v => describeChatViolation(v)).join(', ')}`,
+          color: 'error',
+          timeout: -1, // 見逃さないよう、閉じるまで表示する
+        })
       })
     }
 
