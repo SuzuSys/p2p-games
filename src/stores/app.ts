@@ -1,31 +1,20 @@
 import type { ColorType } from '@/plugins/vuetify'
 import type { Awareness } from 'y-protocols/awareness'
-import type { Doc } from 'yjs'
-import { getYjsDoc, getYjsValue, syncedStore } from '@syncedstore/core'
 // Utilities
 import { defineStore } from 'pinia'
 import Peer from 'simple-peer/simplepeer.min.js'
-import { ref, type Ref } from 'vue'
+import { ref, type Ref, shallowRef } from 'vue'
 import { WebrtcProvider } from 'y-webrtc'
-import { Array as yArray } from 'yjs'
+import { Doc } from 'yjs'
 import { z } from 'zod'
 import { installChunking } from '@/p2p/chunking'
-import { describeChatViolation, detectChatViolations } from '@/utils/chatGuard'
 
 // 接続を作る前に、大きなログを送れるようにする
 installChunking(Peer)
 
-const chatSchema = z.object({
-  from: z.number(),
-  message: z.string(),
-})
-
-interface RoomStore {
+export interface RoomStore {
   roomId: string
   password: string
-  store: ReturnType<typeof syncedStore<{
-    chats: z.infer<typeof chatSchema>[]
-  }>>
   yDoc: Doc
   provider: WebrtcProvider
   awareness: Awareness
@@ -45,7 +34,7 @@ const awarenessStatusSchema = z.map(
   z.number(),
   z.object({
     user: awarenessLocalStateSchema,
-    /** ゲームの行動に署名する鍵。準備ができるまでは存在しない */
+    /** ゲームの行動とチャットに署名する鍵。準備ができるまでは存在しない */
     publicKey: z.string().optional(),
   }),
 )
@@ -59,17 +48,13 @@ export const tabs = {
 export const useAppStore = defineStore('app', () => {
   const tab: Ref<(keyof typeof tabs)[number]> = ref('Home')
   const username = ref('')
-  const room: Ref<RoomStore | undefined> = ref()
+  // Yjs の内部データを Vue が監視すると壊れるため、中身は監視しない
+  const room = shallowRef<RoomStore>()
   const snackbars: Ref<Snackbar[]> = ref([])
   const users: Ref<z.infer<typeof awarenessStatusSchema>> = ref(new Map())
 
   const createRoom = (roomId: string, password: string) => {
-    const store = syncedStore({
-      chats: [] as z.infer<typeof chatSchema>[],
-    })
-    const yDoc = getYjsDoc(store)
-
-    const yChats = getYjsValue(store.chats)
+    const yDoc = new Doc()
 
     yDoc.on('afterTransaction', tr => {
       console.log(tr.changed)
@@ -89,22 +74,6 @@ export const useAppStore = defineStore('app', () => {
       console.log(arg)
     })
 
-    if (yChats instanceof yArray) {
-      yChats.observeDeep(events => {
-        const violations = detectChatViolations(yChats, events)
-        if (violations.length === 0) {
-          return
-        }
-
-        console.warn('Chat tampering detected', violations)
-        snackbars.value.push({
-          text: `Chat tampering detected: ${violations.map(v => describeChatViolation(v)).join(', ')}`,
-          color: 'error',
-          timeout: -1, // 見逃さないよう、閉じるまで表示する
-        })
-      })
-    }
-
     const awareness = provider.awareness
 
     awareness.setLocalStateField('user', {
@@ -118,7 +87,7 @@ export const useAppStore = defineStore('app', () => {
     })
 
     room.value = {
-      roomId, password, store, yDoc, provider, awareness,
+      roomId, password, yDoc, provider, awareness,
     }
   }
 
@@ -129,20 +98,10 @@ export const useAppStore = defineStore('app', () => {
     } as z.infer<typeof awarenessLocalStateSchema>)
   }
 
-  const sendMessage = (msg: string) => {
-    if (room.value) {
-      const clientId = room.value.yDoc.clientID
-      room.value.store.chats.push({
-        from: clientId,
-        message: msg,
-      })
-    }
-  }
-
   const disconnectRoom = () => {
     room.value?.provider.destroy()
     room.value = undefined
   }
 
-  return { tab, username, users, room, snackbars, createRoom, sendMessage, changeUsername, disconnectRoom }
+  return { tab, username, users, room, snackbars, createRoom, changeUsername, disconnectRoom }
 })

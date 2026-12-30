@@ -1,15 +1,16 @@
+import type { BrowserProfile } from '@/p2p/browserStorage'
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, toRaw, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { findBadStep } from '@/games/modernArt/deck'
 import {
   type Choice, commitmentOf, createSecret, createStart, dealtRounds, type GameAction, gameNumber, type GameSecret,
   type GameView, isOver, MAX_PLAYERS, MIN_PLAYERS, openDeal, type OpenedCard, type Payload, pendingSetup,
   prepareSetup, replay, roomGame, type RoomView, waitingSeats,
 } from '@/games/modernArt/session'
-import { type BrowserProfile, openProfile } from '@/p2p/browserStorage'
 import { randomToken } from '@/p2p/crypto'
 import { GameLog, type LogAlert } from '@/p2p/gameLog'
 import { useAppStore } from './app'
+import { useProfileStore } from './profile'
 
 const ALERT_TEXTS: Record<LogAlert, string> = {
   deleted: 'Game records were deleted by someone. They are being restored from your copy.',
@@ -24,6 +25,7 @@ interface Connection {
 
 export const useModernArtStore = defineStore('modernArt', () => {
   const app = useAppStore()
+  const profiles = useProfileStore()
 
   const connection = shallowRef<Connection>()
   const games = shallowRef(new Map<string, RoomView>())
@@ -220,13 +222,14 @@ export const useModernArtStore = defineStore('modernArt', () => {
     }
   }
 
-  watch(() => toRaw(app.room), async (room, _, onCleanup) => {
-    let active = true
-    let opened: Connection | undefined
+  watch(() => profiles.session, (session, _, onCleanup) => {
+    if (!session) {
+      return
+    }
+    const { room, profile } = session
+    let log: GameLog | undefined
     onCleanup(() => {
-      active = false
-      opened?.log.close()
-      opened?.profile.release()
+      log?.close()
       connection.value = undefined
       games.value = new Map()
       alerts.value = []
@@ -236,30 +239,18 @@ export const useModernArtStore = defineStore('modernArt', () => {
       openedCards.value = new Map()
       verified.value = new Map()
     })
-    if (!room) {
-      return
-    }
-    let profile: BrowserProfile | undefined
     try {
-      profile = await openProfile(room.roomId)
-      if (!active) {
-        profile.release()
-        return
-      }
-      const log: GameLog = new GameLog(room.yDoc.getArray<unknown>('gameLog/v3'), profile.identity, profile.log, {
-        onChange: ids => void refresh(log, ids),
+      const opened: GameLog = new GameLog(room.yDoc.getArray<unknown>('gameLog/v3'), profile.identity, profile.log, {
+        onChange: ids => void refresh(opened, ids),
         onAlert: alert => raise(ALERT_TEXTS[alert]),
       })
-      opened = { log, profile }
-      connection.value = opened
+      log = opened
+      connection.value = { log, profile }
       room.awareness.setLocalStateField('publicKey', profile.identity.publicKey)
     } catch (error_) {
-      profile?.release()
-      if (active) {
-        error.value = messageOf(error_)
-      }
+      error.value = messageOf(error_)
     }
-  }, { immediate: true })
+  }, { immediate: true, flush: 'sync' })
 
   function messageOf (error_: unknown): string {
     return error_ instanceof Error ? error_.message : String(error_)

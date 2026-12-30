@@ -5,7 +5,7 @@
         density="compact"
         variant="outlined"
       >
-        {{ fromName }}
+        {{ name }}<span v-if="tag" class="ml-1 font-mono text-medium-emphasis">{{ tag }}</span>
       </v-chip>
     </v-col>
 
@@ -16,22 +16,11 @@
 </template>
 
 <script setup lang="ts">
-  import { computed } from 'vue'
-  import { useAppStore } from '@/stores/app'
-
-  const { from, message } = defineProps({
-    from: {
-      type: Number,
-      required: true,
-    },
-    message: {
-      type: String,
-      required: true,
-    },
-  })
-
-  const store = useAppStore()
-
-  const fromName = computed(() => store.users.get(from)?.user.username || 'Left user')
+  defineProps<{
+    name: string
+    /** 同じ名前の別人と区別するための印 */
+    tag: string | null
+    message: string
+  }>()
 
 </script>

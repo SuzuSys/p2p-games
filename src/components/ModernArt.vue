@@ -12,7 +12,7 @@
       <v-btn class="mt-2" variant="outlined" @click="store.dismissAlerts">OK, continue</v-btn>
     </v-alert>
 
-    <v-alert v-if="store.error" :text="store.error" type="warning" variant="tonal" />
+    <v-alert v-if="store.error || profiles.error" :text="store.error || profiles.error" type="warning" variant="tonal" />
 
     <modern-art-board v-if="store.current" :key="store.current.id" :view="store.current" />
 
@@ -80,10 +80,12 @@
   import { MAX_PLAYERS, MIN_PLAYERS } from '@/games/modernArt/session'
   import { useAppStore } from '@/stores/app'
   import { useModernArtStore } from '@/stores/modernArt'
+  import { useProfileStore } from '@/stores/profile'
   import ModernArtBoard from './ModernArtBoard.vue'
 
   const app = useAppStore()
   const store = useModernArtStore()
+  const profiles = useProfileStore()
 
   const groups = computed(() => {
     const { players = [], spectators = [], undecided = [] } = store.lobby ?? {}

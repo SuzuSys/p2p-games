@@ -32,13 +32,15 @@
   import JoinedUser from '@/components/JoinedUser.vue'
   import ModernArt from '@/components/ModernArt.vue'
   import { tabs, useAppStore } from '@/stores/app'
+  import { useChatStore } from '@/stores/chat'
   import { useModernArtStore } from '@/stores/modernArt'
   import { useWindowSize } from '@/stores/windowsize'
   const windowSize = useWindowSize()
 
   const store = useAppStore()
-  // 別のタブを開いている間もゲームの同期と通知を続けるため、ここで有効にする
+  // 別のタブを開いている間もゲームとチャットの同期と通知を続けるため、ここで有効にする
   useModernArtStore()
+  useChatStore()
 
   const vMainHeight = computed(
     () => windowSize.value.height - windowSize.value.headerHeight,
