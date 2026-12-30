@@ -3,7 +3,7 @@ import { Peer, sync } from '@/p2p/__tests__/peers'
 import { type Entry, sealEntry } from '@/p2p/entry'
 import { CARDS } from '../cards'
 import { type Action, currentOpenBid, type Seat } from '../engine'
-import { commitmentOf, createStart, type GameView, type Payload, replay, type Start, waitingSeats } from '../session'
+import { commitmentOf, createStart, type GameView, type Payload, replay, roomGame, type Start, waitingSeats } from '../session'
 
 let peers: Peer[] = []
 
@@ -121,6 +121,72 @@ describe('違反', () => {
   })
 })
 
+describe('中止', () => {
+  const cancel: Payload = { type: 'cancel' }
+
+  it('招待中でも対戦中でも、参加者なら中止できる', async () => {
+    const id = await setup()
+    const entries = peers[0]!.log.entriesOf(id)
+    const early = await sealEntry(peers[1]!.identity, { game: id, prev: null, heads: [id], payload: cancel })
+    expect(await replay(id, [entries[0]!, early])).toMatchObject({ status: 'canceled', canceledBy: 1 })
+
+    await act(peers[2]!, id, cancel)
+    await settle(id, 4)
+    const view = await viewOf(peers[0]!, id)
+    expect(view).toMatchObject({ status: 'canceled', canceledBy: 2, violation: null })
+    expect(waitingSeats(view)).toEqual([])
+  })
+
+  it('中止と同時の行動は違反にならず、全員が同じ結果になる', async () => {
+    // 並び順はハッシュで決まるので、両方の順序が現れるように繰り返す
+    const played = new Set<boolean>()
+    for (let i = 0; i < 40 && played.size < 2; i++) {
+      const id = await setup()
+      const { deck } = await viewOf(peers[0]!, id)
+      await Promise.all([
+        act(peers[0]!, id, action({ type: 'play', slot: 0, card: deck[0]! })),
+        act(peers[1]!, id, cancel),
+        act(peers[2]!, id, cancel),
+      ])
+      await settle(id, 6)
+      const views = await Promise.all(peers.map(peer => viewOf(peer, id)))
+      expect(views[0]).toMatchObject({ status: 'canceled', violation: null })
+      expect(views[1]).toEqual(views[0])
+      expect(views[2]).toEqual(views[0])
+      played.add(views[0]!.history.some(item => item.payload.type === 'action'))
+      for (const peer of peers) {
+        peer.log.close()
+      }
+    }
+    expect(played.size).toBe(2)
+  })
+
+  it('参加者でない人は中止できない', async () => {
+    const id = await setup()
+    const outsider = await Peer.create()
+    outsider.log.close()
+    const entry = await sealEntry(outsider.identity, { game: id, prev: null, heads: [], payload: cancel })
+    const view = await replay(id, [...peers[0]!.log.entriesOf(id), entry])
+    expect(view).toMatchObject({ status: 'active', canceledBy: null, outsiders: [entry.hash] })
+  })
+})
+
+describe('ルームで進行中のゲーム', () => {
+  const view = (id: string, status: GameView['status']) => ({ id, status }) as GameView
+
+  it('対戦中を優先し、同じ状態なら ID の小さい方を、渡す順によらず選ぶ', () => {
+    const invites = [view('b', 'inviting'), view('a', 'inviting')]
+    const all = [...invites, view('d', 'active'), view('c', 'active')]
+    expect(roomGame(invites)!.id).toBe('a')
+    expect(roomGame(all)!.id).toBe('c')
+    expect(roomGame(all.toReversed())!.id).toBe('c')
+  })
+
+  it('終わったゲームは、次の開始を妨げない', () => {
+    expect(roomGame([view('a', 'finished'), view('b', 'canceled'), view('c', 'broken')])).toBeUndefined()
+  })
+})
+
 describe('入札', () => {
   async function commitAll (id: string, amounts: number[]) {
     const view = await viewOf(peers[0]!, id)
@@ -232,5 +298,11 @@ describe('通しプレイ', () => {
     expect(views[1]).toEqual(views[0])
     expect(views[2]).toEqual(views[0])
     expect(peers.flatMap(peer => peer.alerts)).toEqual([])
+
+    // 最後の行動と行き違いになった中止は無効
+    await act(peers[1]!, id, { type: 'cancel' })
+    const after = await viewOf(peers[1]!, id)
+    expect(after).toMatchObject({ status: 'finished', canceledBy: null, violation: null })
+    expect(after.history.at(-1)!.stale).toBe(true)
   })
 })

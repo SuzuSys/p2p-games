@@ -44,6 +44,8 @@ const payloadSchema = z.discriminatedUnion('type', [
   /** 入札額のハッシュ。全員分がそろってから reveal で金額を公開する */
   z.object({ type: z.literal('commit'), hash: z.string() }),
   z.object({ type: z.literal('reveal'), amount: z.number(), nonce: z.string() }),
+  /** ゲームを中止する。取り消せない */
+  z.object({ type: z.literal('cancel') }),
 ])
 
 export type Start = z.infer<typeof startSchema>
@@ -59,11 +61,14 @@ export interface HistoryItem {
 export interface GameView {
   id: string
   players: Start['players']
+  /** ゲームを始めた席 */
+  starter: Seat
   deck: number[]
   accepted: boolean[]
-  /** inviting: 全員の参加を待っている。broken: 違反があり続行できない */
-  status: 'inviting' | 'active' | 'finished' | 'broken'
+  /** inviting: 全員の参加を待っている。broken: 違反があり続行できない。canceled: 参加者が中止した */
+  status: 'inviting' | 'active' | 'finished' | 'broken' | 'canceled'
   violation: string | null
+  canceledBy: Seat | null
   state: GameState
   /** 進行中の入札で、各席が出したハッシュ */
   commits: (string | null)[]
@@ -107,10 +112,12 @@ export async function replay (id: string, entries: readonly Entry[]): Promise<Ga
   const view: GameView = {
     id,
     players,
+    starter,
     deck,
     accepted: players.map((_, seat) => seat === starter),
     status: 'inviting',
     violation: null,
+    canceledBy: null,
     state: createGame(players.length, startSeat),
     commits: players.map(() => null),
     history: [],
@@ -139,6 +146,10 @@ export async function replay (id: string, entries: readonly Entry[]): Promise<Ga
       view.violation = `${players[seat]!.name}: ${violation}`
       break
     }
+    if (view.canceledBy !== null) {
+      // 中止と行き違いになった行動を違反にしないよう、これより後は読まない
+      break
+    }
     lastHash.set(entry.author, entry.hash)
   }
   return view
@@ -146,6 +157,16 @@ export async function replay (id: string, entries: readonly Entry[]): Promise<Ga
 
 /** view を1手進める。違反ならその理由を返す */
 async function step (view: GameView, seat: Seat, payload: Payload): Promise<string | null> {
+  if (payload.type === 'cancel') {
+    // 最後の行動と行き違いになった中止は、違反ではなく無効にする
+    const stale = view.status === 'finished'
+    if (!stale) {
+      view.status = 'canceled'
+      view.canceledBy = seat
+    }
+    view.history.push({ seat, payload, stale })
+    return null
+  }
   if (payload.type === 'accept') {
     if (view.accepted[seat]) {
       return 'already joined'
@@ -206,6 +227,21 @@ async function step (view: GameView, seat: Seat, payload: Payload): Promise<stri
   }
   view.history.push({ seat, payload, stale: result.status === 'stale' })
   return null
+}
+
+/** 招待中か対戦中で、まだ終わっていない */
+export function isOngoing (view: GameView): boolean {
+  return view.status === 'inviting' || view.status === 'active'
+}
+
+/**
+ * ルームで進行中のゲーム。同時に進行できるのは1つだけ。
+ *
+ * 同時に始められた場合も全員が同じゲームを選ぶよう、対戦中を優先し、同じ状態なら ID の小さい方にする。
+ */
+export function roomGame (views: Iterable<GameView>): GameView | undefined {
+  const ongoing = [...views].filter(view => isOngoing(view)).toSorted((a, b) => a.id < b.id ? -1 : 1)
+  return ongoing.find(view => view.status === 'active') ?? ongoing[0]
 }
 
 /** 今、行動を待たれている席 */

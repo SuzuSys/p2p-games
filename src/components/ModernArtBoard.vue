@@ -4,7 +4,8 @@
       <v-card-title>Modern Art: round {{ state.round }} / {{ ROUNDS }}</v-card-title>
 
       <template #append>
-        <v-btn size="small" variant="text" @click="store.closeGame(view.id)">Close</v-btn>
+        <cancel-game v-if="view.status === 'active'" :id="view.id" />
+        <v-btn v-else size="small" variant="text" @click="store.closeEnded">Close</v-btn>
       </template>
     </v-card-item>
 
@@ -20,6 +21,13 @@
         v-if="view.status === 'broken'"
         :text="`This game cannot continue. ${view.violation}`"
         type="error"
+        variant="tonal"
+      />
+
+      <v-alert
+        v-if="view.canceledBy !== null"
+        :text="`Canceled by ${nameOf(view.canceledBy)}`"
+        type="warning"
         variant="tonal"
       />
 
@@ -159,6 +167,7 @@
   import { type GameView, waitingSeats } from '@/games/modernArt/session'
   import { useModernArtStore } from '@/stores/modernArt'
   import ArtCard from './ArtCard.vue'
+  import CancelGame from './CancelGame.vue'
 
   const RECENT = 8
 

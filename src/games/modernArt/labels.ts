@@ -41,6 +41,9 @@ function describePayload (payload: HistoryItem['payload']): string {
     case 'accept': {
       return 'joined'
     }
+    case 'cancel': {
+      return 'canceled the game'
+    }
     case 'commit': {
       return 'placed a sealed bid'
     }

@@ -1,7 +1,7 @@
 import type { Action } from '@/games/modernArt/engine'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, toRaw, watch } from 'vue'
-import { commitmentOf, createStart, type GameView, type Payload, replay, waitingSeats } from '@/games/modernArt/session'
+import { commitmentOf, createStart, type GameView, isOngoing, type Payload, replay, roomGame, waitingSeats } from '@/games/modernArt/session'
 import { type BrowserProfile, openProfile } from '@/p2p/browserStorage'
 import { randomToken } from '@/p2p/crypto'
 import { GameLog, type LogAlert } from '@/p2p/gameLog'
@@ -32,6 +32,8 @@ export const useModernArtStore = defineStore('modernArt', () => {
   const busy = ref(false)
   /** 公開を試みた入札のハッシュ。二重の公開と、失敗時の無限の再試行を防ぐ */
   const revealed = new Set<string>()
+  /** 自動で取り下げようとした招待 */
+  const withdrawn = new Set<string>()
   /** 自分の画面で閉じたゲーム */
   const closed = ref(new Set<string>())
 
@@ -48,16 +50,22 @@ export const useModernArtStore = defineStore('modernArt', () => {
     return [...names].map(([key, name]) => ({ key, name }))
   })
 
-  const myGames = computed(() => [...games.value.values()].filter(view => view.players.some(player => player.key === myKey.value)))
+  function isMine (view: GameView): boolean {
+    return view.players.some(player => player.key === myKey.value)
+  }
 
-  const current = computed(() => {
-    const open = myGames.value.filter(view => !closed.value.has(view.id) && view.status !== 'inviting')
-    // 複数あっても、参加者全員が同じゲームを表示するように ID で選ぶ
-    const active = open.filter(view => view.status === 'active').toSorted((a, b) => a.id < b.id ? -1 : 1)
-    return active[0] ?? open.at(-1)
-  })
-  const invitations = computed(() => myGames.value.filter(view => view.status === 'inviting' && !closed.value.has(view.id)))
-  const resumable = computed(() => myGames.value.filter(view => view.status === 'active' && view.id !== current.value?.id))
+  /** ルームで進行中のゲーム。自分が参加していないものも含む */
+  const ongoing = computed(() => roomGame(games.value.values()))
+
+  /** 自分が参加した、終わったゲーム。始まる前に中止された招待は含まない */
+  const ended = computed(() => [...games.value.values()].filter(view =>
+    isMine(view) && !isOngoing(view) && (view.status !== 'canceled' || view.accepted.every(Boolean))))
+
+  /** 盤面を表示するゲーム */
+  const current = computed(() =>
+    ongoing.value?.status === 'active' && isMine(ongoing.value)
+      ? ongoing.value
+      : ended.value.findLast(view => !closed.value.has(view.id)))
 
   const mySeat = computed(() => current.value?.players.findIndex(player => player.key === myKey.value) ?? -1)
 
@@ -110,8 +118,12 @@ export const useModernArtStore = defineStore('modernArt', () => {
       if (view.status === 'broken' && before?.status !== 'broken') {
         raise(`Rule violation detected. ${view.violation}`)
       }
+      // 他に進行中のゲームがあれば、重複した招待の取り下げなので知らせない
+      if (view.canceledBy !== null && before && isOngoing(before) && !ongoing.value) {
+        app.snackbars.push({ text: `${view.players[view.canceledBy]!.name} canceled the game.`, color: 'warning' })
+      }
     }
-    void revealBid()
+    void runAutomatic()
   }
 
   watch(() => toRaw(app.room), async (room, _, onCleanup) => {
@@ -166,6 +178,12 @@ export const useModernArtStore = defineStore('modernArt', () => {
     error.value = ''
     try {
       await log.append(id, payload, async entries => {
+        if (id !== null) {
+          const before = await replay(id, entries.slice(0, -1))
+          if (before && !isOngoing(before)) {
+            throw new Error('The game is already over.')
+          }
+        }
         const view = await replay(id ?? entries[0]!.hash, entries)
         if (!view || view.status === 'broken') {
           throw new Error(view?.violation ?? 'The game could not be started.')
@@ -179,17 +197,45 @@ export const useModernArtStore = defineStore('modernArt', () => {
     } finally {
       busy.value = false
     }
-    // 待っている間に全員の入札がそろった場合に備える
-    void revealBid()
+    // 待っている間に、自動で行う行動が必要になった場合に備える
+    void runAutomatic()
   }
 
-  function startGame (): Promise<void> {
-    return send(null, createStart(candidates.value))
+  async function runAutomatic (): Promise<void> {
+    await withdrawDuplicate()
+    await revealBid()
   }
 
-  function accept (id: string): Promise<void> {
-    const payload: Payload = { type: 'accept' }
+  async function startGame (): Promise<void> {
+    if (!ongoing.value) {
+      await send(null, createStart(candidates.value))
+    }
+  }
+
+  async function accept (id: string): Promise<void> {
+    if (ongoing.value?.id === id) {
+      const payload: Payload = { type: 'accept' }
+      await send(id, payload)
+    }
+  }
+
+  /** 進められなくなったときのために、切断中の人や警告があっても中止できる */
+  function cancelGame (id: string): Promise<void> {
+    const payload: Payload = { type: 'cancel' }
     return send(id, payload)
+  }
+
+  /** 同時に始められて選ばれなかった、自分の招待を取り下げる */
+  async function withdrawDuplicate (): Promise<void> {
+    const duplicate = [...games.value.values()].find(view =>
+      view.status === 'inviting'
+      && view.id !== ongoing.value?.id
+      && view.players[view.starter]!.key === myKey.value
+      && !withdrawn.has(view.id))
+    if (duplicate && !busy.value) {
+      withdrawn.add(duplicate.id)
+      await cancelGame(duplicate.id)
+    }
   }
 
   async function act (action: Action): Promise<void> {
@@ -248,22 +294,15 @@ export const useModernArtStore = defineStore('modernArt', () => {
     void revealBid()
   }
 
-  function closeGame (id: string): void {
-    closed.value.add(id)
-  }
-
-  function reopenGame (id: string): void {
-    closed.value.delete(id)
-    // 進行中のゲームは1つだけ表示するので、他は閉じる
-    for (const view of resumable.value) {
-      if (view.id !== id) {
-        closed.value.add(view.id)
-      }
+  /** 終わったゲームの盤面を閉じる。さらに前のゲームが現れないよう、まとめて閉じる */
+  function closeEnded (): void {
+    for (const view of ended.value) {
+      closed.value.add(view.id)
     }
   }
 
   return {
-    connection, current, invitations, resumable, candidates, myKey, mySeat, missing, alerts, error, busy, canAct,
-    startGame, accept, act, commitBid, dismissAlerts, closeGame, reopenGame,
+    connection, current, ongoing, candidates, myKey, mySeat, missing, alerts, error, busy, canAct,
+    isMine, startGame, accept, cancelGame, act, commitBid, dismissAlerts, closeEnded,
   }
 })
