@@ -1,7 +1,13 @@
 <template>
-  <v-card :height="props.height" class="mx-auto" max-width="640" rounded="lg" variant="outlined">
+  <v-card
+    class="mx-auto"
+    :height="props.height"
+    max-width="640"
+    rounded="lg"
+    variant="outlined"
+  >
     <v-card-text>
-      <v-container :height="props.height - 100" class="overflow-y-auto px-0 overflow-x-hidden">
+      <v-container class="overflow-y-auto px-0 overflow-x-hidden" :height="props.height - 100">
         <one-message
           v-for="msg in store.room?.store.chats"
           :key="String(msg.from) + msg.message"
@@ -41,15 +47,17 @@
 </template>
 
 <script setup lang="ts">
-  interface Props {
-    height: number  
-  }
-  const props = defineProps<Props>()
   import { toTypedSchema } from '@vee-validate/zod'
   import { useField, useForm } from 'vee-validate'
   import z from 'zod'
   import { useAppStore } from '@/stores/app'
   import OneMessage from './OneMessage.vue'
+
+  interface Props {
+    height: number
+  }
+  const props = defineProps<Props>()
+
   const store = useAppStore()
 
   const MESSAGE_MAX = 4000
