@@ -2,11 +2,11 @@ import { z } from 'zod'
 import { type Identity, sha256, verifySignature } from './crypto'
 
 /** 別の用途の署名を、行動ログの署名として流用できないようにする */
-const SIGNATURE_PREFIX = 'p2p-games/entry/v1\n'
+const SIGNATURE_PREFIX = 'p2p-games/entry/v2\n'
 
 const bodySchema = z.object({
-  /** ゲームの ID(最初の行動のハッシュ)。最初の行動では null */
-  game: z.string().nullable(),
+  /** ゲームの ID */
+  game: z.string(),
   /** 行動した人の公開鍵 */
   author: z.string(),
   /** 同じゲームでの、自分の直前の行動 */
@@ -23,10 +23,6 @@ export interface Entry extends z.infer<typeof bodySchema> {
   hash: string
   /** 共有・保存する形式。[本文, 署名] の JSON */
   raw: string
-}
-
-export function gameIdOf (entry: Entry): string {
-  return entry.game ?? entry.hash
 }
 
 export async function sealEntry (identity: Identity, body: Omit<z.infer<typeof bodySchema>, 'author'>): Promise<Entry> {
@@ -57,9 +53,6 @@ function dependenciesOf (entry: Entry): Set<string> {
   const deps = new Set(entry.heads)
   if (entry.prev !== null) {
     deps.add(entry.prev)
-  }
-  if (entry.game !== null) {
-    deps.add(entry.game)
   }
   return deps
 }

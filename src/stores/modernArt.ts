@@ -1,14 +1,14 @@
 import type { Action } from '@/games/modernArt/engine'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, toRaw, watch } from 'vue'
-import { commitmentOf, createStart, type GameView, isOccupied, isOngoing, type Payload, replay, roomGame, waitingSeats } from '@/games/modernArt/session'
+import {
+  type Choice, commitmentOf, createStart, gameNumber, type GameView, isOver, MAX_PLAYERS, MIN_PLAYERS,
+  type Payload, replay, roomGame, type RoomView, waitingSeats,
+} from '@/games/modernArt/session'
 import { type BrowserProfile, openProfile } from '@/p2p/browserStorage'
 import { randomToken } from '@/p2p/crypto'
 import { GameLog, type LogAlert } from '@/p2p/gameLog'
 import { useAppStore } from './app'
-
-export const MIN_PLAYERS = 3
-export const MAX_PLAYERS = 5
 
 const ALERT_TEXTS: Record<LogAlert, string> = {
   deleted: 'Game records were deleted by someone. They are being restored from your copy.',
@@ -25,21 +25,19 @@ export const useModernArtStore = defineStore('modernArt', () => {
   const app = useAppStore()
 
   const connection = shallowRef<Connection>()
-  const games = shallowRef(new Map<string, GameView>())
+  const games = shallowRef(new Map<string, RoomView>())
   /** 確認するまでゲームを停止する異常 */
   const alerts = ref<string[]>([])
   const error = ref('')
   const busy = ref(false)
   /** 公開を試みた入札のハッシュ。二重の公開と、失敗時の無限の再試行を防ぐ */
   const revealed = new Set<string>()
-  /** 自動で取り下げようとした招待 */
-  const withdrawn = new Set<string>()
   /** 自分の画面で閉じたゲーム */
   const closed = ref(new Set<string>())
 
   const myKey = computed(() => connection.value?.profile.identity.publicKey)
 
-  /** 接続中で、ゲームに参加できる人 */
+  /** 接続中で、署名の準備ができた人 */
   const candidates = computed(() => {
     const names = new Map<string, string>()
     for (const { user, publicKey } of app.users.values()) {
@@ -50,30 +48,69 @@ export const useModernArtStore = defineStore('modernArt', () => {
     return [...names].map(([key, name]) => ({ key, name }))
   })
 
-  function isMine (view: GameView): boolean {
-    return view.players.some(player => player.key === myKey.value)
-  }
+  const room = computed(() => roomGame(games.value))
 
-  /** ルームで進行中のゲーム。自分が参加していないものも含む */
-  const ongoing = computed(() => roomGame(games.value.values()))
+  /** 対戦中のゲーム。自分が参加していないものも含む */
+  const active = computed(() => room.value.stage === 'game' ? room.value : undefined)
 
-  const canStart = computed(() =>
-    !!connection.value
-    && !busy.value
-    && !(ongoing.value && isOccupied(ongoing.value))
-    && candidates.value.length >= MIN_PLAYERS
-    && candidates.value.length <= MAX_PLAYERS)
-
-  /** 自分が参加した、終わったゲーム。始まる前に中止された招待は含まない */
-  const ended = computed(() => [...games.value.values()].filter(view =>
-    isMine(view) && !isOngoing(view) && (view.status !== 'canceled' || view.accepted.every(Boolean))))
+  const ended = computed(() => [...games.value.values()]
+    .filter((view): view is GameView => view.stage === 'game' && isOver(view))
+    .toSorted((a, b) => gameNumber(a.id)! - gameNumber(b.id)!))
 
   /** 盤面を表示するゲーム */
-  const current = computed(() =>
-    ongoing.value?.status === 'active' && isMine(ongoing.value)
-      ? ongoing.value
-      : ended.value.findLast(view => !closed.value.has(view.id)))
+  const current = computed(() => {
+    const last = ended.value.at(-1)
+    return active.value ?? (last && !closed.value.has(last.id) ? last : undefined)
+  })
 
+  /** 開始前のゲームと、接続中の全員の選択 */
+  const lobby = computed(() => {
+    const view = room.value
+    if (!connection.value || view.stage !== 'lobby') {
+      return
+    }
+    const { players, spectators } = view
+    const nameOf = new Map(candidates.value.map(({ key, name }) => [key, name]))
+    const connected = (keys: string[]) => keys
+      .filter(key => nameOf.has(key))
+      .map(key => ({ key, name: nameOf.get(key)!, me: key === myKey.value }))
+    const undecided = connected([...nameOf.keys()].filter(key => !players.includes(key) && !spectators.includes(key)))
+    // 接続した直後などで、まだ署名の準備ができていない人
+    for (const [id, { user, publicKey }] of app.users) {
+      if (!publicKey) {
+        undecided.push({ key: String(id), name: user.username, me: false })
+      }
+    }
+    const mine = (keys: string[]) => keys.includes(myKey.value!)
+    return {
+      id: view.id,
+      players: connected(players),
+      spectators: connected(spectators),
+      undecided,
+      /** Player を選んだまま切断している人 */
+      absent: players.filter(key => !nameOf.has(key)),
+      full: players.filter(key => nameOf.has(key)).length >= MAX_PLAYERS,
+      seats: players.length,
+      choice: mine(players) ? 'player' : (mine(spectators) ? 'spectator' : 'none') as Choice,
+      rejected: mine(view.rejected),
+    }
+  })
+
+  const canPlay = computed(() => !busy.value && !!lobby.value && !lobby.value.full)
+
+  /** まだ開始できない理由。開始できるなら空 */
+  const startBlocker = computed(() => {
+    const { undecided = [], players = [] } = lobby.value ?? {}
+    if (undecided.length > 0) {
+      return `Waiting for ${undecided.map(person => person.name).join(', ')} to choose.`
+    }
+    return players.length < MIN_PLAYERS ? `At least ${MIN_PLAYERS} players are needed.` : ''
+  })
+
+  const canStart = computed(() =>
+    !busy.value && alerts.value.length === 0 && lobby.value?.choice === 'player' && startBlocker.value === '')
+
+  /** 観戦中は -1 */
   const mySeat = computed(() => current.value?.players.findIndex(player => player.key === myKey.value) ?? -1)
 
   /** 切断中の参加者。戻るまでゲームを停止する */
@@ -104,33 +141,44 @@ export const useModernArtStore = defineStore('modernArt', () => {
 
   async function refresh (log: GameLog, ids: Iterable<string>): Promise<void> {
     for (const id of ids) {
+      if (gameNumber(id) === null) {
+        continue
+      }
       const entries = log.entriesOf(id)
       const view = await replay(id, entries)
       // 計算中に部屋を出た場合や、より新しい記録で計算し直された場合は捨てる
       if (connection.value?.log !== log || log.entriesOf(id).length !== entries.length) {
         continue
       }
-      if (!view) {
-        // 最初の行動が届いているのに読めないなら、不正な形式で始められている
-        if (entries.some(entry => entry.hash === id)) {
-          raise(ALERT_TEXTS.invalid)
-        }
-        continue
-      }
       const before = games.value.get(id)
       games.value = new Map(games.value).set(id, view)
-      if (view.outsiders.length > (before?.outsiders.length ?? 0)) {
-        raise('Someone outside the game tried to take an action. It was ignored.')
-      }
       if (view.status === 'broken' && before?.status !== 'broken') {
         raise(`Rule violation detected. ${view.violation}`)
       }
-      // 他に進行中のゲームがあれば、重複した招待の取り下げなので知らせない
-      if (view.canceledBy !== null && before && isOngoing(before) && !ongoing.value) {
-        app.snackbars.push({ text: `${view.players[view.canceledBy]!.name} canceled the game.`, color: 'warning' })
+      if (view.stage === 'game') {
+        notifyGame(view, before?.stage === 'game' ? before : undefined)
       }
     }
-    void runAutomatic()
+    void revealBid()
+  }
+
+  function notifyGame (view: GameView, before: GameView | undefined): void {
+    if (view.outsiders.length > (before?.outsiders.length ?? 0)) {
+      raise('Someone outside the game tried to take an action. It was ignored.')
+    }
+    if (!before) {
+      return
+    }
+    if (view.start !== before.start && before.history.length > 0) {
+      app.snackbars.push({
+        text: 'Two players started the game at the same time, so it was dealt again.',
+        color: 'warning',
+        timeout: -1,
+      })
+    }
+    if (view.canceledBy !== null && !isOver(before)) {
+      app.snackbars.push({ text: `${view.players[view.canceledBy]!.name} canceled the game.`, color: 'warning' })
+    }
   }
 
   watch(() => toRaw(app.room), async (room, _, onCleanup) => {
@@ -156,7 +204,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
         profile.release()
         return
       }
-      const log: GameLog = new GameLog(room.yDoc.getArray<unknown>('gameLog'), profile.identity, profile.log, {
+      const log: GameLog = new GameLog(room.yDoc.getArray<unknown>('gameLog/v2'), profile.identity, profile.log, {
         onChange: ids => void refresh(log, ids),
         onAlert: alert => raise(ALERT_TEXTS[alert]),
       })
@@ -176,7 +224,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
   }
 
   /** 署名して共有する。ルール違反や行き違いになる行動は、共有する前に取り消す */
-  async function send (id: string | null, payload: unknown): Promise<void> {
+  async function send (id: string, payload: Payload): Promise<void> {
     const { log } = connection.value ?? {}
     if (!log || busy.value) {
       return
@@ -185,18 +233,19 @@ export const useModernArtStore = defineStore('modernArt', () => {
     error.value = ''
     try {
       await log.append(id, payload, async entries => {
-        if (id !== null) {
-          const before = await replay(id, entries.slice(0, -1))
-          if (before && !isOngoing(before)) {
-            throw new Error('The game is already over.')
-          }
+        const before = await replay(id, entries.slice(0, -1))
+        if (isOver(before)) {
+          throw new Error('The game is already over.')
         }
-        const view = await replay(id ?? entries[0]!.hash, entries)
-        if (!view || view.status === 'broken') {
-          throw new Error(view?.violation ?? 'The game could not be started.')
+        if (before.stage === 'game' && (payload.type === 'choose' || payload.type === 'start')) {
+          throw new Error('The game has already started.')
         }
-        if (id !== null && view.history.at(-1)?.stale) {
-          throw new Error('The game has just changed. Please try again.')
+        const view = await replay(id, entries)
+        if (view.status === 'broken') {
+          throw new Error(view.violation ?? 'This action is not allowed.')
+        }
+        if (view.stage === 'game' ? view.history.at(-1)?.stale : view.rejected.includes(myKey.value!)) {
+          throw new Error(view.stage === 'game' ? 'The game has just changed. Please try again.' : 'The game is full.')
         }
       })
     } catch (error_) {
@@ -204,55 +253,34 @@ export const useModernArtStore = defineStore('modernArt', () => {
     } finally {
       busy.value = false
     }
-    // 待っている間に、自動で行う行動が必要になった場合に備える
-    void runAutomatic()
+    // 待っている間に全員の入札がそろった場合に備える
+    void revealBid()
   }
 
-  async function runAutomatic (): Promise<void> {
-    await withdrawDuplicate()
-    await revealBid()
+  /** Player か Spectator を選ぶ。none で未選択に戻す */
+  async function choose (choice: Choice): Promise<void> {
+    if (!lobby.value) {
+      return
+    }
+    const { id, absent, seats } = lobby.value
+    // 満員なら、切断中の人と入れ替わる
+    const replacing = choice === 'player' && seats >= MAX_PLAYERS
+    await send(id, { type: 'choose', choice, ...replacing && { absent } })
   }
 
   async function startGame (): Promise<void> {
     if (canStart.value) {
-      await send(null, createStart(candidates.value))
+      const { id, players } = lobby.value!
+      await send(id, createStart(players.map(({ key, name }) => ({ key, name }))))
     }
-  }
-
-  async function accept (id: string): Promise<void> {
-    if (ongoing.value?.id === id) {
-      const payload: Payload = { type: 'accept' }
-      await send(id, payload)
-    }
-  }
-
-  /** 全員がそろう前に、自分の参加だけを取り消す。招待は残る */
-  function leave (id: string): Promise<void> {
-    const payload: Payload = { type: 'leave' }
-    return send(id, payload)
   }
 
   /** 進められなくなったときのために、切断中の人や警告があっても中止できる */
   function cancelGame (id: string): Promise<void> {
-    const payload: Payload = { type: 'cancel' }
-    return send(id, payload)
+    return send(id, { type: 'cancel' })
   }
 
-  /** 同時に始められて選ばれなかった自分の招待と、誰も参加しないまま別のゲームに替わった招待を取り下げる */
-  async function withdrawDuplicate (): Promise<void> {
-    const duplicate = [...games.value.values()].find(view =>
-      view.status === 'inviting'
-      && view.id !== ongoing.value?.id
-      && isMine(view)
-      && (view.players[view.starter]!.key === myKey.value || !isOccupied(view))
-      && !withdrawn.has(view.id))
-    if (duplicate && !busy.value) {
-      withdrawn.add(duplicate.id)
-      await cancelGame(duplicate.id)
-    }
-  }
-
-  async function act (action: Action): Promise<void> {
+  async function act (action: Exclude<Action, { type: 'sealedBid' }>): Promise<void> {
     if (canAct.value) {
       await send(current.value!.id, { type: 'action', action })
     }
@@ -285,7 +313,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
     }
     const { phase } = view.state
     const seat = mySeat.value
-    if (view.status !== 'active' || phase.type !== 'sealed' || view.commits.includes(null) || phase.amounts[seat] !== null) {
+    if (seat === -1 || view.status !== 'active' || phase.type !== 'sealed' || view.commits.includes(null) || phase.amounts[seat] !== null) {
       return
     }
     const hash = view.commits[seat]!
@@ -316,7 +344,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
   }
 
   return {
-    connection, current, ongoing, candidates, myKey, mySeat, missing, alerts, error, busy, canAct, canStart,
-    isMine, startGame, accept, leave, cancelGame, act, commitBid, dismissAlerts, closeEnded,
+    connection, active, current, lobby, mySeat, missing, alerts, error, busy, canAct, canPlay, canStart, startBlocker,
+    choose, startGame, cancelGame, act, commitBid, dismissAlerts, closeEnded,
   }
 })

@@ -1,11 +1,14 @@
 <template>
   <v-card rounded="lg" variant="outlined">
     <v-card-item>
-      <v-card-title>Modern Art: round {{ state.round }} / {{ ROUNDS }}</v-card-title>
+      <v-card-title>
+        Modern Art: round {{ state.round }} / {{ ROUNDS }}
+        <v-chip v-if="store.mySeat === -1" prepend-icon="mdi-eye" size="small" variant="tonal">Spectating</v-chip>
+      </v-card-title>
 
       <template #append>
-        <cancel-game v-if="view.status === 'active'" :id="view.id" />
-        <v-btn v-else size="small" variant="text" @click="store.closeEnded">Close</v-btn>
+        <cancel-game v-if="view.status === 'active' && store.mySeat !== -1" :id="view.id" />
+        <v-btn v-if="view.status !== 'active'" size="small" variant="text" @click="store.closeEnded">Close</v-btn>
       </template>
     </v-card-item>
 
@@ -178,9 +181,9 @@
   const state = computed(() => view.state)
   const phase = computed(() => view.state.phase)
   const waiting = computed(() => waitingSeats(view))
-  const money = computed(() => state.value.money[store.mySeat]!)
+  const money = computed(() => state.value.money[store.mySeat] ?? 0)
   const recent = computed(() => view.history.slice(-RECENT).toReversed())
-  const hand = computed(() => state.value.hands[store.mySeat]!
+  const hand = computed(() => (state.value.hands[store.mySeat] ?? [])
     .map(slot => ({ slot, card: view.deck[slot]! }))
     .toSorted((a, b) => a.card - b.card))
 

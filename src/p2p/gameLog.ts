@@ -1,6 +1,6 @@
 import type { Identity } from './crypto'
 import type { Array as YArray, YArrayEvent } from 'yjs'
-import { type Entry, gameIdOf, nextLinks, openEntry, sealEntry, sortEntries } from './entry'
+import { type Entry, nextLinks, openEntry, sealEntry, sortEntries } from './entry'
 
 export type LogAlert
   /** 共有ログから行動が削除された(手元の記録から復元される) */
@@ -66,13 +66,13 @@ export class GameLog {
   }
 
   /**
-   * 自分の行動を署名して追加する。game が null なら新しいゲームを始める。
+   * 自分の行動を署名して追加する。
    *
    * validate には追加後の全行動が渡る。例外を投げると、共有せずに取り消す。
    */
-  append (game: string | null, payload: unknown, validate: (entries: Entry[]) => Promise<void>): Promise<Entry> {
+  append (game: string, payload: unknown, validate: (entries: Entry[]) => Promise<void>): Promise<Entry> {
     return this.enqueue(async () => {
-      const entries = game === null ? [] : this.entriesOf(game)
+      const entries = this.entriesOf(game)
       const links = nextLinks(sortEntries(entries).ordered, this.identity.publicKey)
       const entry = await sealEntry(this.identity, { game, ...links, payload })
       await validate([...entries, entry])
@@ -83,7 +83,7 @@ export class GameLog {
       // 共有した行動を忘れて復帰すると、同じ直前の行動から分岐してしまうため、先に保存する
       this.save()
       this.shared.push([entry.raw])
-      this.options.onChange(new Set([gameIdOf(entry)]))
+      this.options.onChange(new Set([game]))
       return entry
     })
   }
@@ -119,7 +119,7 @@ export class GameLog {
         if (!entry) {
           invalid = true
         } else if (this.add(entry)) {
-          changed.add(gameIdOf(entry))
+          changed.add(entry.game)
         }
       }
       if (this.closed) {
@@ -141,10 +141,9 @@ export class GameLog {
       return false
     }
     this.raws.set(entry.hash, entry.raw)
-    const id = gameIdOf(entry)
-    const entries = this.games.get(id) ?? new Map<string, Entry>()
+    const entries = this.games.get(entry.game) ?? new Map<string, Entry>()
     entries.set(entry.hash, entry)
-    this.games.set(id, entries)
+    this.games.set(entry.game, entries)
     return true
   }
 

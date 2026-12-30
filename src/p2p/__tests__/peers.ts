@@ -7,7 +7,7 @@ export const REPAIR_DELAY = 10
 /** 通信の代わりに、手動または自動で Y.Doc を同期する参加者 */
 export class Peer {
   doc = new Y.Doc()
-  shared = this.doc.getArray<unknown>('gameLog')
+  shared = this.doc.getArray<unknown>('gameLog/v2')
   alerts: LogAlert[] = []
   saved: string[] = []
   log: GameLog
