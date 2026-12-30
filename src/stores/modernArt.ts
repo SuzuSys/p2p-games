@@ -1,7 +1,7 @@
 import type { Action } from '@/games/modernArt/engine'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, toRaw, watch } from 'vue'
-import { commitmentOf, createStart, type GameView, isOngoing, type Payload, replay, roomGame, waitingSeats } from '@/games/modernArt/session'
+import { commitmentOf, createStart, type GameView, isOccupied, isOngoing, type Payload, replay, roomGame, waitingSeats } from '@/games/modernArt/session'
 import { type BrowserProfile, openProfile } from '@/p2p/browserStorage'
 import { randomToken } from '@/p2p/crypto'
 import { GameLog, type LogAlert } from '@/p2p/gameLog'
@@ -56,6 +56,13 @@ export const useModernArtStore = defineStore('modernArt', () => {
 
   /** ルームで進行中のゲーム。自分が参加していないものも含む */
   const ongoing = computed(() => roomGame(games.value.values()))
+
+  const canStart = computed(() =>
+    !!connection.value
+    && !busy.value
+    && !(ongoing.value && isOccupied(ongoing.value))
+    && candidates.value.length >= MIN_PLAYERS
+    && candidates.value.length <= MAX_PLAYERS)
 
   /** 自分が参加した、終わったゲーム。始まる前に中止された招待は含まない */
   const ended = computed(() => [...games.value.values()].filter(view =>
@@ -189,7 +196,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
           throw new Error(view?.violation ?? 'The game could not be started.')
         }
         if (id !== null && view.history.at(-1)?.stale) {
-          throw new Error('The bid has just changed. Please try again.')
+          throw new Error('The game has just changed. Please try again.')
         }
       })
     } catch (error_) {
@@ -207,7 +214,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
   }
 
   async function startGame (): Promise<void> {
-    if (!ongoing.value) {
+    if (canStart.value) {
       await send(null, createStart(candidates.value))
     }
   }
@@ -219,18 +226,25 @@ export const useModernArtStore = defineStore('modernArt', () => {
     }
   }
 
+  /** 全員がそろう前に、自分の参加だけを取り消す。招待は残る */
+  function leave (id: string): Promise<void> {
+    const payload: Payload = { type: 'leave' }
+    return send(id, payload)
+  }
+
   /** 進められなくなったときのために、切断中の人や警告があっても中止できる */
   function cancelGame (id: string): Promise<void> {
     const payload: Payload = { type: 'cancel' }
     return send(id, payload)
   }
 
-  /** 同時に始められて選ばれなかった、自分の招待を取り下げる */
+  /** 同時に始められて選ばれなかった自分の招待と、誰も参加しないまま別のゲームに替わった招待を取り下げる */
   async function withdrawDuplicate (): Promise<void> {
     const duplicate = [...games.value.values()].find(view =>
       view.status === 'inviting'
       && view.id !== ongoing.value?.id
-      && view.players[view.starter]!.key === myKey.value
+      && isMine(view)
+      && (view.players[view.starter]!.key === myKey.value || !isOccupied(view))
       && !withdrawn.has(view.id))
     if (duplicate && !busy.value) {
       withdrawn.add(duplicate.id)
@@ -302,7 +316,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
   }
 
   return {
-    connection, current, ongoing, candidates, myKey, mySeat, missing, alerts, error, busy, canAct,
-    isMine, startGame, accept, cancelGame, act, commitBid, dismissAlerts, closeEnded,
+    connection, current, ongoing, candidates, myKey, mySeat, missing, alerts, error, busy, canAct, canStart,
+    isMine, startGame, accept, leave, cancelGame, act, commitBid, dismissAlerts, closeEnded,
   }
 })

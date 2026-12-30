@@ -40,6 +40,8 @@ const startSchema = z.object({
 
 const payloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('accept') }),
+  /** 全員がそろう前に、自分の参加を取り消す。もう一度 accept できる */
+  z.object({ type: z.literal('leave') }),
   z.object({ type: z.literal('action'), action: actionSchema }),
   /** 入札額のハッシュ。全員分がそろってから reveal で金額を公開する */
   z.object({ type: z.literal('commit'), hash: z.string() }),
@@ -124,6 +126,11 @@ export async function replay (id: string, entries: readonly Entry[]): Promise<Ga
     outsiders: [],
   }
   const lastHash = new Map([[first.author, first.hash]])
+  const byHash = new Map(entries.map(entry => [entry.hash, entry]))
+  /** 各席の最新の参加 */
+  const joins: (string | null)[] = players.map((_, seat) => seat === starter ? first.hash : null)
+  /** 全員の参加を見たうえで行動している席 */
+  const informed = new Set<Seat>()
 
   for (const entry of rest) {
     const seat = players.findIndex(player => player.key === entry.author)
@@ -137,7 +144,20 @@ export async function replay (id: string, entries: readonly Entry[]): Promise<Ga
       // 同じ人の行動は必ず一列に並ぶ。分岐していれば、人によって違う行動を見せている
       violation = 'conflicting actions by the same player'
     } else if (payload.success) {
-      violation = await step(view, seat, payload.data)
+      const { type } = payload.data
+      if (view.status === 'active' && !informed.has(seat) && sawAll(entry, joins, byHash)) {
+        informed.add(seat)
+      }
+      if (type !== 'accept' && type !== 'leave' && type !== 'cancel' && !informed.has(seat)) {
+        // 参加の取り消しと行き違いになり、まだ始まっていないゲームに対する行動
+        view.history.push({ seat, payload: payload.data, stale: true })
+        violation = null
+      } else {
+        violation = await step(view, seat, payload.data)
+      }
+      if (type === 'accept' && !view.history.at(-1)!.stale) {
+        joins[seat] = entry.hash
+      }
     } else {
       violation = 'unknown action'
     }
@@ -155,6 +175,23 @@ export async function replay (id: string, entries: readonly Entry[]): Promise<Ga
   return view
 }
 
+/** entry の時点で、hashes の行動がすべて見えていたか */
+function sawAll (entry: Entry, hashes: readonly (string | null)[], byHash: Map<string, Entry>): boolean {
+  const seen = new Set<string>()
+  const stack = [entry]
+  while (stack.length > 0) {
+    const { prev, heads } = stack.pop()!
+    for (const hash of prev === null ? heads : [prev, ...heads]) {
+      const next = byHash.get(hash)
+      if (next && !seen.has(hash)) {
+        seen.add(hash)
+        stack.push(next)
+      }
+    }
+  }
+  return hashes.every(hash => hash !== null && seen.has(hash))
+}
+
 /** view を1手進める。違反ならその理由を返す */
 async function step (view: GameView, seat: Seat, payload: Payload): Promise<string | null> {
   if (payload.type === 'cancel') {
@@ -167,19 +204,18 @@ async function step (view: GameView, seat: Seat, payload: Payload): Promise<stri
     view.history.push({ seat, payload, stale })
     return null
   }
-  if (payload.type === 'accept') {
-    if (view.accepted[seat]) {
-      return 'already joined'
+  if (payload.type === 'accept' || payload.type === 'leave') {
+    // 取り消しと行き違いで全員がそろうと、本人の見ていた状況とずれるので、違反ではなく無効にする
+    const joining = payload.type === 'accept'
+    const stale = view.status !== 'inviting' || view.accepted[seat] === joining
+    if (!stale) {
+      view.accepted[seat] = joining
+      if (view.accepted.every(Boolean)) {
+        view.status = 'active'
+      }
     }
-    view.accepted[seat] = true
-    if (view.accepted.every(Boolean)) {
-      view.status = 'active'
-    }
-    view.history.push({ seat, payload, stale: false })
+    view.history.push({ seat, payload, stale })
     return null
-  }
-  if (view.status === 'inviting') {
-    return 'the game has not started'
   }
 
   let action: Action
@@ -234,14 +270,20 @@ export function isOngoing (view: GameView): boolean {
   return view.status === 'inviting' || view.status === 'active'
 }
 
+/** 対戦中か、参加している人がいる招待。この間は新しいゲームを始められない */
+export function isOccupied (view: GameView): boolean {
+  return view.status === 'active' || (view.status === 'inviting' && view.accepted.some(Boolean))
+}
+
 /**
  * ルームで進行中のゲーム。同時に進行できるのは1つだけ。
  *
- * 同時に始められた場合も全員が同じゲームを選ぶよう、対戦中を優先し、同じ状態なら ID の小さい方にする。
+ * 同時に始められた場合も全員が同じゲームを選ぶよう、対戦中、参加者のいる招待、誰も参加していない招待の順に
+ * 優先し、同じ状態なら ID の小さい方にする。
  */
 export function roomGame (views: Iterable<GameView>): GameView | undefined {
   const ongoing = [...views].filter(view => isOngoing(view)).toSorted((a, b) => a.id < b.id ? -1 : 1)
-  return ongoing.find(view => view.status === 'active') ?? ongoing[0]
+  return ongoing.find(view => view.status === 'active') ?? ongoing.find(view => isOccupied(view)) ?? ongoing[0]
 }
 
 /** 今、行動を待たれている席 */

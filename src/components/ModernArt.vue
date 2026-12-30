@@ -43,7 +43,16 @@
 
           <div v-if="store.isMine(store.ongoing)" class="flex gap-2">
             <v-btn
-              v-if="!hasAccepted(store.ongoing)"
+              v-if="hasAccepted(store.ongoing)"
+              :disabled="store.busy"
+              variant="text"
+              @click="store.leave(store.ongoing.id)"
+            >
+              Cancel game
+            </v-btn>
+
+            <v-btn
+              v-else
               color="primary"
               :disabled="store.busy"
               variant="outlined"
@@ -51,22 +60,20 @@
             >
               Join game
             </v-btn>
-
-            <cancel-game :id="store.ongoing.id" />
           </div>
         </div>
 
         <div class="flex flex-wrap gap-2 items-center">
           <v-btn
             color="primary"
-            :disabled="!canStart"
+            :disabled="!store.canStart"
             variant="outlined"
             @click="store.startGame"
           >
             New game
           </v-btn>
 
-          <span v-if="store.ongoing">Only one game can be played in a room at a time.</span>
+          <span v-if="store.ongoing && isOccupied(store.ongoing)">Only one game can be played in a room at a time.</span>
           <span v-else>{{ store.candidates.length }} connected ({{ MIN_PLAYERS }}-{{ MAX_PLAYERS }} players needed)</span>
         </div>
       </v-card-text>
@@ -75,22 +82,13 @@
 </template>
 
 <script setup lang="ts">
-  import type { GameView } from '@/games/modernArt/session'
-  import { computed } from 'vue'
+  import { type GameView, isOccupied } from '@/games/modernArt/session'
   import { useAppStore } from '@/stores/app'
   import { MAX_PLAYERS, MIN_PLAYERS, useModernArtStore } from '@/stores/modernArt'
-  import CancelGame from './CancelGame.vue'
   import ModernArtBoard from './ModernArtBoard.vue'
 
   const app = useAppStore()
   const store = useModernArtStore()
-
-  const canStart = computed(() =>
-    !!store.connection
-    && !store.busy
-    && !store.ongoing
-    && store.candidates.length >= MIN_PLAYERS
-    && store.candidates.length <= MAX_PLAYERS)
 
   function hasAccepted (view: GameView): boolean {
     return view.players.some((player, seat) => player.key === store.myKey && view.accepted[seat])

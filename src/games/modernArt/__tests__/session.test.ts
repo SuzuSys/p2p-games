@@ -83,6 +83,70 @@ describe('開始', () => {
   })
 })
 
+describe('参加の取り消し', () => {
+  const accept: Payload = { type: 'accept' }
+  const leave: Payload = { type: 'leave' }
+
+  it('自分の参加だけが外れ、もう一度参加できる', async () => {
+    peers = await Promise.all([0, 1, 2].map(() => Peer.create()))
+    const start = createStart(peers.map((peer, i) => ({ key: peer.identity.publicKey, name: `P${i}` })))
+    const { hash: id } = await peers[0]!.log.append(null, start, async () => {})
+    const seats = peers.map(peer => start.players.findIndex(player => player.key === peer.identity.publicKey))
+    await settle(id, 1)
+    await act(peers[1]!, id, accept)
+    await settle(id, 2)
+    await act(peers[0]!, id, leave)
+    await settle(id, 3)
+    const view = await viewOf(peers[2]!, id)
+    expect(view).toMatchObject({ status: 'inviting', violation: null })
+    expect(seats.map(seat => view.accepted[seat])).toEqual([false, true, false])
+
+    await act(peers[2]!, id, accept)
+    await act(peers[0]!, id, accept)
+    await settle(id, 5)
+    expect((await viewOf(peers[1]!, id)).status).toBe('active')
+  })
+
+  it('最後の人の参加や最初の行動と行き違っても、違反にならず続けられる', async () => {
+    const statuses = new Set<string>()
+    for (let i = 0; i < 60 && statuses.size < 2; i++) {
+      const people = await Promise.all([0, 1, 2].map(() => Peer.create()))
+      const [a, b, c] = people.map(peer => peer.identity)
+      for (const peer of people) {
+        peer.log.close()
+      }
+      const start = createStart([a!, b!, c!].map((identity, seat) => ({ key: identity.publicKey, name: `P${seat}` })))
+      start.players = [a!, b!, c!].map((identity, seat) => ({ key: identity.publicKey, name: `P${seat}` }))
+      start.startSeat = 0
+      const first = await sealEntry(a!, { game: null, prev: null, heads: [], payload: start })
+      const id = first.hash
+      const joinB = await sealEntry(b!, { game: id, prev: null, heads: [id], payload: accept })
+      // b の取り消しと c の参加が行き違い、a は取り消しを知らずに始める
+      const leaveB = await sealEntry(b!, { game: id, prev: joinB.hash, heads: [], payload: leave })
+      const joinC = await sealEntry(c!, { game: id, prev: null, heads: [joinB.hash], payload: accept })
+      const play = await sealEntry(a!, { game: id, prev: id, heads: [joinC.hash], payload: action({ type: 'play', slot: 0, card: start.deck[0]! }) })
+      // c はそのカードに反応し、b は c の参加だけを知って参加し直す
+      const replyC = await sealEntry(c!, { game: id, prev: joinC.hash, heads: [play.hash], payload: action({ type: 'pass' }) })
+      const again = await sealEntry(b!, { game: id, prev: leaveB.hash, heads: [joinC.hash], payload: accept })
+
+      const before = (await replay(id, [first, joinB, leaveB, joinC, play]))!
+      expect(before.violation).toBeNull()
+      statuses.add(before.status)
+      if (before.status === 'inviting') {
+        expect(before.accepted).toEqual([true, false, true])
+        const after = (await replay(id, [first, joinB, leaveB, joinC, play, replyC, again]))!
+        expect(after).toMatchObject({ status: 'active', violation: null })
+        expect(after.state.phase.type).toBe('play')
+      } else {
+        const after = (await replay(id, [first, joinB, leaveB, joinC, play, again]))!
+        expect(after).toMatchObject({ status: 'active', violation: null })
+        expect(after.accepted).toEqual([true, true, true])
+      }
+    }
+    expect(statuses).toEqual(new Set(['inviting', 'active']))
+  })
+})
+
 describe('違反', () => {
   it('手札と違うカードを出すとゲームが止まる', async () => {
     const id = await setup()
@@ -172,7 +236,7 @@ describe('中止', () => {
 })
 
 describe('ルームで進行中のゲーム', () => {
-  const view = (id: string, status: GameView['status']) => ({ id, status }) as GameView
+  const view = (id: string, status: GameView['status'], accepted = [true]) => ({ id, status, accepted }) as GameView
 
   it('対戦中を優先し、同じ状態なら ID の小さい方を、渡す順によらず選ぶ', () => {
     const invites = [view('b', 'inviting'), view('a', 'inviting')]
@@ -180,6 +244,11 @@ describe('ルームで進行中のゲーム', () => {
     expect(roomGame(invites)!.id).toBe('a')
     expect(roomGame(all)!.id).toBe('c')
     expect(roomGame(all.toReversed())!.id).toBe('c')
+  })
+
+  it('誰も参加していない招待は、参加者のいる招待より後にする', () => {
+    expect(roomGame([view('a', 'inviting', [false]), view('b', 'inviting')])!.id).toBe('b')
+    expect(roomGame([view('a', 'inviting', [false])])!.id).toBe('a')
   })
 
   it('終わったゲームは、次の開始を妨げない', () => {
