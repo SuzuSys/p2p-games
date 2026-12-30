@@ -4,11 +4,16 @@ import type { Doc } from 'yjs'
 import { getYjsDoc, getYjsValue, syncedStore } from '@syncedstore/core'
 // Utilities
 import { defineStore } from 'pinia'
+import Peer from 'simple-peer/simplepeer.min.js'
 import { ref, type Ref } from 'vue'
 import { WebrtcProvider } from 'y-webrtc'
 import { Array as yArray } from 'yjs'
 import { z } from 'zod'
+import { installChunking } from '@/p2p/chunking'
 import { describeChatViolation, detectChatViolations } from '@/utils/chatGuard'
+
+// 接続を作る前に、大きなログを送れるようにする
+installChunking(Peer)
 
 const chatSchema = z.object({
   from: z.number(),

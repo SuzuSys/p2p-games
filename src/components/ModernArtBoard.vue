@@ -2,13 +2,13 @@
   <v-card rounded="lg" variant="outlined">
     <v-card-item>
       <v-card-title>
-        Modern Art: round {{ state.round }} / {{ ROUNDS }}
+        Modern Art<template v-if="view.status !== 'preparing'">: round {{ state.round }} / {{ ROUNDS }}</template>
         <v-chip v-if="store.mySeat === -1" prepend-icon="mdi-eye" size="small" variant="tonal">Spectating</v-chip>
       </v-card-title>
 
       <template #append>
-        <cancel-game v-if="view.status === 'active' && store.mySeat !== -1" :id="view.id" />
-        <v-btn v-if="view.status !== 'active'" size="small" variant="text" @click="store.closeEnded">Close</v-btn>
+        <cancel-game v-if="!over && store.mySeat !== -1" :id="view.id" />
+        <v-btn v-if="over" size="small" variant="text" @click="store.closeEnded">Close</v-btn>
       </template>
     </v-card-item>
 
@@ -41,7 +41,17 @@
         variant="tonal"
       />
 
-      <v-table density="compact">
+      <div v-if="verification" class="flex gap-2 items-center" data-testid="verification">
+        <v-icon :color="verification.color" :icon="verification.icon" />
+        <span>{{ verification.text }}</span>
+      </div>
+
+      <div v-if="view.status === 'preparing'" class="space-y-2" data-testid="preparing">
+        <v-progress-linear color="primary" :model-value="preparation.percent" />
+        <div>{{ preparation.text }}</div>
+      </div>
+
+      <v-table v-if="started" density="compact">
         <thead>
           <tr>
             <th>Player</th>
@@ -77,7 +87,7 @@
         </tbody>
       </v-table>
 
-      <v-table density="compact">
+      <v-table v-if="started" density="compact">
         <thead>
           <tr>
             <th>Artist</th>
@@ -142,16 +152,19 @@
         <div class="mb-2">Your hand ({{ money }} in cash)</div>
 
         <div class="flex flex-wrap gap-2" data-testid="hand">
-          <v-btn
-            v-for="{ slot, card } in hand"
-            :key="slot"
-            class="px-1 text-none"
-            :disabled="!playable(card)"
-            variant="text"
-            @click="playCard(slot, card)"
-          >
-            <art-card :card="card" />
-          </v-btn>
+          <template v-for="{ slot, card } in hand" :key="slot">
+            <v-btn
+              v-if="card !== undefined"
+              class="px-1 text-none"
+              :disabled="!playable(card)"
+              variant="text"
+              @click="playCard(slot)"
+            >
+              <art-card :card="card" />
+            </v-btn>
+
+            <v-chip v-else label prepend-icon="mdi-lock" variant="outlined">Opening</v-chip>
+          </template>
         </div>
       </div>
 
@@ -167,7 +180,7 @@
   import { ARTISTS, CARDS, ROUND_END_COUNT, ROUNDS } from '@/games/modernArt/cards'
   import { currentOpenBid } from '@/games/modernArt/engine'
   import { ARTIST_COLORS, ARTIST_NAMES, describeHistory } from '@/games/modernArt/labels'
-  import { type GameView, waitingSeats } from '@/games/modernArt/session'
+  import { type GameView, isDealing, isOver, waitingSeats } from '@/games/modernArt/session'
   import { useModernArtStore } from '@/stores/modernArt'
   import ArtCard from './ArtCard.vue'
   import CancelGame from './CancelGame.vue'
@@ -183,9 +196,43 @@
   const waiting = computed(() => waitingSeats(view))
   const money = computed(() => state.value.money[store.mySeat] ?? 0)
   const recent = computed(() => view.history.slice(-RECENT).toReversed())
-  const hand = computed(() => (state.value.hands[store.mySeat] ?? [])
-    .map(slot => ({ slot, card: view.deck[slot]! }))
-    .toSorted((a, b) => a.card - b.card))
+  const hand = computed(() => store.hand.toSorted((a, b) => (a.card ?? Infinity) - (b.card ?? Infinity)))
+
+  const over = computed(() => isOver(view))
+  /** 抽選と配札が終わり、盤面を表示できる */
+  const started = computed(() => view.setup.locked.length > 0 && view.status !== 'preparing')
+
+  const preparation = computed(() => {
+    const { envelopes, numbers, decks, deals } = view.setup
+    const players = view.players.length
+    const names = waiting.value.map(seat => nameOf(seat)).join(', ')
+    const done = [...envelopes, ...numbers, ...decks, ...(deals[0] ?? []).filter(Boolean)].filter(item => item !== null).length
+    const text = numbers.includes(null)
+      ? `Drawing lots for the seats: ${names}`
+      : (decks.length < players * 2 ? `Shuffling: ${names}` : `Dealing: ${names}`)
+    return { text, percent: done / (players * 5) * 100 }
+  })
+
+  const verification = computed(() => {
+    if (view.status !== 'finished') {
+      return
+    }
+    switch (store.verified.get(view.start)) {
+      case 'ok': {
+        return { text: 'Deck verified: it was shuffled correctly.', color: 'success', icon: 'mdi-shield-check' }
+      }
+      case 'failed': {
+        return { text: 'The deck was not shuffled correctly.', color: 'error', icon: 'mdi-shield-alert' }
+      }
+      case 'checking': {
+        return { text: 'Verifying the deck...', color: undefined, icon: 'mdi-shield-search' }
+      }
+      default: {
+        const names = view.players.filter((_, seat) => view.setup.secrets[seat] === null).map(player => player.name)
+        return { text: `Waiting for ${names.join(', ')} to verify the deck.`, color: undefined, icon: 'mdi-shield-search' }
+      }
+    }
+  })
 
   const lot = computed(() => {
     if ('cards' in phase.value) {
@@ -200,6 +247,9 @@
 
   const message = computed(() => {
     const names = waiting.value.map(seat => nameOf(seat)).join(', ')
+    if (isDealing(view)) {
+      return `Dealing: ${names}`
+    }
     switch (phase.value.type) {
       case 'play': {
         return `${names}: choose a card to auction.`
@@ -308,7 +358,7 @@
     return phase.value.type === 'play'
   }
 
-  async function playCard (slot: number, card: number): Promise<void> {
-    await store.act({ type: phase.value.type === 'addSecond' ? 'addSecond' : 'play', slot, card })
+  async function playCard (slot: number): Promise<void> {
+    await store.playCard(phase.value.type === 'addSecond' ? 'addSecond' : 'play', slot)
   }
 </script>

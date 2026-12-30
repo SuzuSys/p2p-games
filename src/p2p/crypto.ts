@@ -5,14 +5,14 @@ const SIGNATURE = { name: 'ECDSA', hash: 'SHA-256' } as const
 
 const encoder = new TextEncoder()
 
-function toBase64Url (bytes: ArrayBuffer): string {
+export function toBase64Url (bytes: ArrayBuffer | Uint8Array): string {
   return btoa(String.fromCodePoint(...new Uint8Array(bytes)))
     .replaceAll('+', '-')
     .replaceAll('/', '_')
     .replaceAll('=', '')
 }
 
-function fromBase64Url (text: string): Uint8Array<ArrayBuffer> {
+export function fromBase64Url (text: string): Uint8Array<ArrayBuffer> {
   const binary = atob(text.replaceAll('-', '+').replaceAll('_', '/'))
   return Uint8Array.from(binary, char => char.codePointAt(0)!)
 }
@@ -25,21 +25,28 @@ export function randomToken (): string {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(16)).buffer)
 }
 
-/** 0 以上 max 未満の、偏りのない乱数 */
-export function randomInt (max: number): number {
-  const limit = Math.floor(2 ** 32 / max) * max
-  for (;;) {
-    const value = crypto.getRandomValues(new Uint32Array(1))[0]!
-    if (value < limit) {
-      return value % max
+/** seed だけから決まる並べ替え。同じ seed なら、誰が計算しても同じ結果になる */
+export async function seededShuffle<T> (items: readonly T[], seed: string): Promise<T[]> {
+  let counter = 0
+  let pool: number[] = []
+  const next = async (max: number): Promise<number> => {
+    // 余りの偏りをなくすため、範囲外の値は捨てて引き直す
+    const limit = Math.floor(2 ** 32 / max) * max
+    for (;;) {
+      if (pool.length === 0) {
+        const bytes = encoder.encode(`p2p-games/shuffle/v1\n${counter++}\n${seed}`)
+        const view = new DataView(await crypto.subtle.digest('SHA-256', bytes))
+        pool = Array.from({ length: 8 }, (_, i) => view.getUint32(i * 4))
+      }
+      const value = pool.pop()!
+      if (value < limit) {
+        return value % max
+      }
     }
   }
-}
-
-export function shuffle<T> (items: readonly T[]): T[] {
   const result = [...items]
   for (let i = result.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1)
+    const j = await next(i + 1)
     const item = result[i]!
     result[i] = result[j]!
     result[j] = item

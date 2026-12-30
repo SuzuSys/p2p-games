@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { type Identity, sha256, verifySignature } from './crypto'
 
 /** 別の用途の署名を、行動ログの署名として流用できないようにする */
-const SIGNATURE_PREFIX = 'p2p-games/entry/v2\n'
+const SIGNATURE_PREFIX = 'p2p-games/entry/v3\n'
 
 const bodySchema = z.object({
   /** ゲームの ID */
