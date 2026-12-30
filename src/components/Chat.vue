@@ -1,7 +1,7 @@
 <template>
-  <v-card class="mx-auto my-5" max-width="640" rounded="lg" variant="outlined">
-    <v-card-text class="space-y-2">
-      <v-container class="h-100 overflow-y-auto px-0">
+  <v-card :height="props.height" class="mx-auto" max-width="640" rounded="lg" variant="outlined">
+    <v-card-text>
+      <v-container :height="props.height - 100" class="overflow-y-auto px-0 overflow-x-hidden">
         <one-message
           v-for="msg in store.room?.store.chats"
           :key="String(msg.from) + msg.message"
@@ -41,6 +41,10 @@
 </template>
 
 <script setup lang="ts">
+  interface Props {
+    height: number  
+  }
+  const props = defineProps<Props>()
   import { toTypedSchema } from '@vee-validate/zod'
   import { useField, useForm } from 'vee-validate'
   import z from 'zod'
