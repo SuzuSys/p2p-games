@@ -11,7 +11,7 @@
 
     <v-tabs-window-item :value="tabs.chat">
       <v-container class="ma-0 py-5" :fluid="true" :height="vMainHeight">
-        <chat :height="vMainHeight - 4*5" />
+        <chat :height="vMainHeight - 4*5*2" />
       </v-container>
     </v-tabs-window-item>
 
