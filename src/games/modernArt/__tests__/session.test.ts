@@ -3,7 +3,10 @@ import { Peer, sync } from '@/p2p/__tests__/peers'
 import { type Entry, sealEntry } from '@/p2p/entry'
 import { CARDS } from '../cards'
 import { type Action, currentOpenBid, type Seat } from '../engine'
-import { commitmentOf, createStart, type GameView, type Payload, replay, roomGame, type Start, waitingSeats } from '../session'
+import {
+  type Choice, commitmentOf, createStart, gameId, type GameView, isOver, type LobbyView, type Payload, replay, roomGame,
+  type RoomView, type Start, waitingSeats,
+} from '../session'
 
 let peers: Peer[] = []
 
@@ -13,26 +16,33 @@ afterEach(() => {
   }
 })
 
-/** 席順に並んだ参加者と、開始済みのゲーム。最初の手番は席 0 */
+const ID = gameId(1)
+
+const choose = (choice: Choice, absent?: string[]): Payload => ({ type: 'choose', choice, absent })
+
+/** 指定した人を、その席順で Player にする。最初の手番は席 0 */
+function startOf (people: Peer[]): Start {
+  const players = people.map((peer, i) => ({ key: peer.identity.publicKey, name: `P${i}` }))
+  return { ...createStart(players), players, startSeat: 0 }
+}
+
+/** 席順に並んだ参加者と、開始済みのゲーム */
 async function setup (count = 3, edit: (start: Start) => void = () => {}) {
   peers = await Promise.all(Array.from({ length: count }, () => Peer.create()))
-  const start = createStart(peers.map((peer, i) => ({ key: peer.identity.publicKey, name: `P${i}` })))
-  start.players = peers.map((peer, i) => ({ key: peer.identity.publicKey, name: `P${i}` }))
-  start.startSeat = 0
+  await Promise.all(peers.map(peer => act(peer, ID, choose('player'))))
+  await settle(ID, count)
+  const start = startOf(peers)
   edit(start)
-  const first = await peers[0]!.log.append(null, start, async () => {})
-  const id = first.hash
-  await settle(id, 1)
-  await Promise.all(peers.slice(1).map(peer => act(peer, id, { type: 'accept' })))
-  await settle(id, count)
-  return id
+  await act(peers[0]!, ID, start)
+  await settle(ID, count + 1)
+  return ID
 }
 
 async function act (peer: Peer, id: string, payload: Payload): Promise<Entry> {
   return peer.log.append(id, payload, async entries => {
     const view = await replay(id, entries)
-    if (!view || view.status === 'broken') {
-      throw new Error(view?.violation ?? 'unreadable')
+    if (view.status === 'broken') {
+      throw new Error(view.violation!)
     }
   })
 }
@@ -49,10 +59,14 @@ async function settle (id: string, count: number): Promise<void> {
 }
 
 async function viewOf (peer: Peer, id: string): Promise<GameView> {
-  return (await replay(id, peer.log.entriesOf(id)))!
+  return await replay(id, peer.log.entriesOf(id)) as GameView
 }
 
-const action = (value: Action): Payload => ({ type: 'action', action: value })
+async function lobbyOf (peer: Peer): Promise<LobbyView> {
+  return await replay(ID, peer.log.entriesOf(ID)) as LobbyView
+}
+
+const action = (value: Exclude<Action, { type: 'sealedBid' }>): Payload => ({ type: 'action', action: value })
 
 /** 指定した競り形式のカードを席 0 の最初の手札にする */
 function dealFirst (kind: string) {
@@ -64,86 +78,134 @@ function dealFirst (kind: string) {
   }
 }
 
-describe('開始', () => {
-  it('全員が参加するまで始まらない', async () => {
-    const id = await setup()
-    const entries = peers[0]!.log.entriesOf(id)
-    expect((await replay(id, entries))!.status).toBe('active')
-    const partial = (await replay(id, entries.slice(0, 2)))!
-    expect(partial.status).toBe('inviting')
-    expect(waitingSeats(partial)).toHaveLength(1)
+describe('ロビー', () => {
+  it('Player と Spectator を選び、未選択に戻して選び直せる', async () => {
+    peers = await Promise.all([0, 1, 2].map(() => Peer.create()))
+    const [a, b, c] = peers.map(peer => peer.identity.publicKey)
+    await act(peers[0]!, ID, choose('player'))
+    await act(peers[1]!, ID, choose('spectator'))
+    await act(peers[2]!, ID, choose('player'))
+    await settle(ID, 3)
+    const lobby = await lobbyOf(peers[1]!)
+    expect(lobby.players.toSorted()).toEqual([a!, c!].toSorted())
+    expect(lobby.spectators).toEqual([b])
+
+    await act(peers[0]!, ID, choose('none'))
+    await act(peers[1]!, ID, choose('player'))
+    await settle(ID, 5)
+    const next = await lobbyOf(peers[2]!)
+    expect(next.players.toSorted()).toEqual([b!, c!].toSorted())
+    expect(next.spectators).toEqual([])
   })
 
-  it('山札に過不足があるゲームは読み込まない', async () => {
-    const [peer] = peers = [await Peer.create()]
-    const start = createStart(['a', 'b', peer!.identity.publicKey].map(key => ({ key, name: key })))
-    start.deck[0] = start.deck[1]!
-    const entry = await sealEntry(peer!.identity, { game: null, prev: null, heads: [], payload: start })
-    expect(await replay(entry.hash, [entry])).toBeNull()
+  it('6人が同時に Player を選ぶと、全員の画面で同じ5人だけが認められる', async () => {
+    peers = await Promise.all(Array.from({ length: 6 }, () => Peer.create()))
+    await Promise.all(peers.map(peer => act(peer, ID, choose('player'))))
+    await settle(ID, 6)
+    const views = await Promise.all(peers.map(peer => lobbyOf(peer)))
+    expect(views[0]!.players).toHaveLength(5)
+    expect(views[0]!.rejected).toHaveLength(1)
+    for (const view of views) {
+      expect(view).toEqual(views[0])
+    }
+
+    const out = peers.find(peer => peer.identity.publicKey === views[0]!.rejected[0])!
+    await act(out, ID, choose('spectator'))
+    expect(await lobbyOf(out)).toMatchObject({ rejected: [], spectators: [out.identity.publicKey] })
+  })
+
+  it('満員のときだけ、切断中の人と入れ替われる', async () => {
+    peers = await Promise.all(Array.from({ length: 6 }, () => Peer.create()))
+    const keys = peers.map(peer => peer.identity.publicKey)
+    await Promise.all(peers.slice(0, 4).map(peer => act(peer, ID, choose('player'))))
+    await settle(ID, 4)
+    await act(peers[4]!, ID, choose('player', [keys[0]!]))
+    await settle(ID, 5)
+    expect((await lobbyOf(peers[0]!)).players).toContain(keys[0])
+    await act(peers[5]!, ID, choose('player', [keys[0]!]))
+    expect((await lobbyOf(peers[5]!)).players.toSorted()).toEqual(keys.slice(1).toSorted())
   })
 })
 
-describe('参加の取り消し', () => {
-  const accept: Payload = { type: 'accept' }
-  const leave: Payload = { type: 'leave' }
+describe('開始', () => {
+  /** peers の全員が choices のとおりに選んだロビー */
+  async function lobby (...choices: Choice[]) {
+    peers = await Promise.all(choices.map(() => Peer.create()))
+    await Promise.all(peers.map((peer, i) => act(peer, ID, choose(choices[i]!))))
+    await settle(ID, choices.length)
+  }
 
-  it('自分の参加だけが外れ、もう一度参加できる', async () => {
-    peers = await Promise.all([0, 1, 2].map(() => Peer.create()))
-    const start = createStart(peers.map((peer, i) => ({ key: peer.identity.publicKey, name: `P${i}` })))
-    const { hash: id } = await peers[0]!.log.append(null, start, async () => {})
-    const seats = peers.map(peer => start.players.findIndex(player => player.key === peer.identity.publicKey))
-    await settle(id, 1)
-    await act(peers[1]!, id, accept)
-    await settle(id, 2)
-    await act(peers[0]!, id, leave)
-    await settle(id, 3)
-    const view = await viewOf(peers[2]!, id)
-    expect(view).toMatchObject({ status: 'inviting', violation: null })
-    expect(seats.map(seat => view.accepted[seat])).toEqual([false, true, false])
-
-    await act(peers[2]!, id, accept)
-    await act(peers[0]!, id, accept)
-    await settle(id, 5)
-    expect((await viewOf(peers[1]!, id)).status).toBe('active')
+  it('Player を選んだ人だけで始まる', async () => {
+    await lobby('player', 'player', 'player', 'spectator')
+    await act(peers[0]!, ID, startOf(peers.slice(0, 3)))
+    await settle(ID, 5)
+    const view = await viewOf(peers[3]!, ID)
+    expect(view).toMatchObject({ stage: 'game', status: 'active', outsiders: [] })
+    expect(view.players).toHaveLength(3)
   })
 
-  it('最後の人の参加や最初の行動と行き違っても、違反にならず続けられる', async () => {
-    const statuses = new Set<string>()
-    for (let i = 0; i < 60 && statuses.size < 2; i++) {
-      const people = await Promise.all([0, 1, 2].map(() => Peer.create()))
-      const [a, b, c] = people.map(peer => peer.identity)
-      for (const peer of people) {
+  it('不正な開始は違反', async () => {
+    await lobby('player', 'player', 'player', 'spectator')
+    const [a, b, c, d] = peers as [Peer, Peer, Peer, Peer]
+    await expect(act(d, ID, startOf([a, b, c]))).rejects.toThrow('not a player')
+    await expect(act(a, ID, startOf([a, b, d]))).rejects.toThrow('did not choose to play')
+    await expect(act(a, ID, startOf([a, b]))).rejects.toThrow('unknown action')
+    const start = startOf([a, b, c])
+    start.deck[0] = start.deck[1]!
+    await expect(act(a, ID, start)).rejects.toThrow('unknown action')
+    await expect(act(a, ID, action({ type: 'pass' }))).rejects.toThrow('has not started')
+  })
+
+  it('開始と行き違いで選択を変えても、始まったゲームは変わらない', async () => {
+    // 並び順はハッシュで決まるので、いろいろな順序で確かめる
+    for (let i = 0; i < 10; i++) {
+      await lobby('player', 'player', 'player', 'spectator')
+      const [a, b, c, d] = peers as [Peer, Peer, Peer, Peer]
+      await Promise.all([
+        act(a, ID, startOf([a, b, c])),
+        act(b, ID, choose('none')),
+        act(d, ID, choose('player')),
+      ])
+      await settle(ID, 7)
+      const views = await Promise.all(peers.map(peer => viewOf(peer, ID)))
+      expect(views[0]).toMatchObject({ status: 'active', violation: null, outsiders: [] })
+      expect(views[0]!.players.map(player => player.key)).toEqual([a, b, c].map(peer => peer.identity.publicKey))
+      for (const view of views) {
+        expect(view).toEqual(views[0])
+      }
+      // 取り消そうとした人も、そのまま行動できる
+      await act(a, ID, action({ type: 'play', slot: 0, card: views[0]!.deck[0]! }))
+      await act(b, ID, { type: 'cancel' })
+      for (const peer of peers) {
         peer.log.close()
       }
-      const start = createStart([a!, b!, c!].map((identity, seat) => ({ key: identity.publicKey, name: `P${seat}` })))
-      start.players = [a!, b!, c!].map((identity, seat) => ({ key: identity.publicKey, name: `P${seat}` }))
-      start.startSeat = 0
-      const first = await sealEntry(a!, { game: null, prev: null, heads: [], payload: start })
-      const id = first.hash
-      const joinB = await sealEntry(b!, { game: id, prev: null, heads: [id], payload: accept })
-      // b の取り消しと c の参加が行き違い、a は取り消しを知らずに始める
-      const leaveB = await sealEntry(b!, { game: id, prev: joinB.hash, heads: [], payload: leave })
-      const joinC = await sealEntry(c!, { game: id, prev: null, heads: [joinB.hash], payload: accept })
-      const play = await sealEntry(a!, { game: id, prev: id, heads: [joinC.hash], payload: action({ type: 'play', slot: 0, card: start.deck[0]! }) })
-      // c はそのカードに反応し、b は c の参加だけを知って参加し直す
-      const replyC = await sealEntry(c!, { game: id, prev: joinC.hash, heads: [play.hash], payload: action({ type: 'pass' }) })
-      const again = await sealEntry(b!, { game: id, prev: leaveB.hash, heads: [joinC.hash], payload: accept })
+    }
+  })
 
-      const before = (await replay(id, [first, joinB, leaveB, joinC, play]))!
-      expect(before.violation).toBeNull()
-      statuses.add(before.status)
-      if (before.status === 'inviting') {
-        expect(before.accepted).toEqual([true, false, true])
-        const after = (await replay(id, [first, joinB, leaveB, joinC, play, replyC, again]))!
-        expect(after).toMatchObject({ status: 'active', violation: null })
-        expect(after.state.phase.type).toBe('play')
-      } else {
-        const after = (await replay(id, [first, joinB, leaveB, joinC, play, again]))!
-        expect(after).toMatchObject({ status: 'active', violation: null })
-        expect(after.accepted).toEqual([true, true, true])
+  it('同時に開始しても1つに決まり、選ばれなかった方への行動は無効になる', async () => {
+    const stale = new Set<boolean>()
+    for (let i = 0; i < 40 && stale.size < 2; i++) {
+      await lobby('player', 'player', 'player')
+      const [a, b] = peers as [Peer, Peer]
+      const mine = startOf(peers)
+      await Promise.all([act(a, ID, mine), act(b, ID, startOf(peers))])
+      // b の開始を知る前に、a が自分の開始に続けて行動する
+      await act(a, ID, action({ type: 'play', slot: 0, card: mine.deck[0]! }))
+      await settle(ID, 6)
+      const views = await Promise.all(peers.map(peer => viewOf(peer, ID)))
+      expect(views[0]).toMatchObject({ status: 'active', violation: null })
+      expect(views[1]).toEqual(views[0])
+      expect(views[2]).toEqual(views[0])
+      stale.add(views[0]!.history[0]!.stale)
+      // どちらに決まっても、続けて行動できる
+      if (views[0]!.history[0]!.stale) {
+        await act(a, ID, action({ type: 'play', slot: 0, card: views[0]!.deck[0]! }))
+      }
+      for (const peer of peers) {
+        peer.log.close()
       }
     }
-    expect(statuses).toEqual(new Set(['inviting', 'active']))
+    expect(stale.size).toBe(2)
   })
 })
 
@@ -155,7 +217,7 @@ describe('違反', () => {
 
     // 検査を外したクライアントが書き込んだ場合
     await peers[0]!.log.append(id, action({ type: 'play', slot: 0, card: view.deck[1]! }), async () => {})
-    await settle(id, 4)
+    await settle(id, 5)
     const result = await viewOf(peers[1]!, id)
     expect(result.status).toBe('broken')
     expect(result.violation).toBe('P0: card does not match the deck')
@@ -163,9 +225,10 @@ describe('違反', () => {
 
   it('人によって違う行動を見せると、分岐として検知する', async () => {
     const id = await setup()
-    const { deck } = await viewOf(peers[0]!, id)
+    const before = await viewOf(peers[0]!, id)
+    const { deck } = before
     const entries = peers[0]!.log.entriesOf(id)
-    const links = { game: id, prev: id, heads: entries.slice(1).map(entry => entry.hash) }
+    const links = { game: id, prev: before.start, heads: [] }
     const forks = await Promise.all([0, 1].map(slot => sealEntry(peers[0]!.identity, {
       ...links, payload: action({ type: 'play', slot, card: deck[slot]! }),
     })))
@@ -177,25 +240,20 @@ describe('違反', () => {
     const id = await setup()
     const outsider = await Peer.create()
     const entries = peers[0]!.log.entriesOf(id)
-    const entry = await sealEntry(outsider.identity, { game: id, prev: null, heads: [], payload: action({ type: 'pass' }) })
+    const entry = await sealEntry(outsider.identity, { game: id, prev: null, heads: [(await viewOf(peers[0]!, id)).start], payload: action({ type: 'pass' }) })
     outsider.log.close()
     const view = await replay(id, [...entries, entry])
-    expect(view!.status).toBe('active')
-    expect(view!.outsiders).toEqual([entry.hash])
+    expect(view).toMatchObject({ status: 'active', outsiders: [entry.hash] })
   })
 })
 
 describe('中止', () => {
   const cancel: Payload = { type: 'cancel' }
 
-  it('招待中でも対戦中でも、参加者なら中止できる', async () => {
+  it('Player なら誰でも中止できる', async () => {
     const id = await setup()
-    const entries = peers[0]!.log.entriesOf(id)
-    const early = await sealEntry(peers[1]!.identity, { game: id, prev: null, heads: [id], payload: cancel })
-    expect(await replay(id, [entries[0]!, early])).toMatchObject({ status: 'canceled', canceledBy: 1 })
-
     await act(peers[2]!, id, cancel)
-    await settle(id, 4)
+    await settle(id, 5)
     const view = await viewOf(peers[0]!, id)
     expect(view).toMatchObject({ status: 'canceled', canceledBy: 2, violation: null })
     expect(waitingSeats(view)).toEqual([])
@@ -212,7 +270,7 @@ describe('中止', () => {
         act(peers[1]!, id, cancel),
         act(peers[2]!, id, cancel),
       ])
-      await settle(id, 6)
+      await settle(id, 7)
       const views = await Promise.all(peers.map(peer => viewOf(peer, id)))
       expect(views[0]).toMatchObject({ status: 'canceled', violation: null })
       expect(views[1]).toEqual(views[0])
@@ -229,30 +287,22 @@ describe('中止', () => {
     const id = await setup()
     const outsider = await Peer.create()
     outsider.log.close()
-    const entry = await sealEntry(outsider.identity, { game: id, prev: null, heads: [], payload: cancel })
+    const entry = await sealEntry(outsider.identity, { game: id, prev: null, heads: [(await viewOf(peers[0]!, id)).start], payload: cancel })
     const view = await replay(id, [...peers[0]!.log.entriesOf(id), entry])
     expect(view).toMatchObject({ status: 'active', canceledBy: null, outsiders: [entry.hash] })
   })
 })
 
 describe('ルームで進行中のゲーム', () => {
-  const view = (id: string, status: GameView['status'], accepted = [true]) => ({ id, status, accepted }) as GameView
+  const view = (number: number, status: RoomView['status']) => [gameId(number), { id: gameId(number), status } as RoomView] as const
 
-  it('対戦中を優先し、同じ状態なら ID の小さい方を、渡す順によらず選ぶ', () => {
-    const invites = [view('b', 'inviting'), view('a', 'inviting')]
-    const all = [...invites, view('d', 'active'), view('c', 'active')]
-    expect(roomGame(invites)!.id).toBe('a')
-    expect(roomGame(all)!.id).toBe('c')
-    expect(roomGame(all.toReversed())!.id).toBe('c')
-  })
-
-  it('誰も参加していない招待は、参加者のいる招待より後にする', () => {
-    expect(roomGame([view('a', 'inviting', [false]), view('b', 'inviting')])!.id).toBe('b')
-    expect(roomGame([view('a', 'inviting', [false])])!.id).toBe('a')
-  })
-
-  it('終わったゲームは、次の開始を妨げない', () => {
-    expect(roomGame([view('a', 'finished'), view('b', 'canceled'), view('c', 'broken')])).toBeUndefined()
+  it('番号順で最初の、終わっていないゲームを選ぶ', () => {
+    expect(roomGame(new Map())).toMatchObject({ id: gameId(1), stage: 'lobby', players: [] })
+    expect(roomGame(new Map([view(2, 'waiting'), view(1, 'active')])).id).toBe(gameId(1))
+    const over = [view(1, 'finished'), view(2, 'canceled'), view(3, 'broken')]
+    expect(over.every(([, item]) => isOver(item))).toBe(true)
+    expect(roomGame(new Map(over)).id).toBe(gameId(4))
+    expect(roomGame(new Map([...over, view(4, 'active'), view(5, 'waiting')])).id).toBe(gameId(4))
   })
 })
 
@@ -260,7 +310,7 @@ describe('入札', () => {
   async function commitAll (id: string, amounts: number[]) {
     const view = await viewOf(peers[0]!, id)
     await act(peers[0]!, id, action({ type: 'play', slot: 0, card: view.deck[0]! }))
-    await settle(id, 4)
+    await settle(id, 5)
     const now = await viewOf(peers[0]!, id)
     await Promise.all(amounts.map(async (amount, seat) =>
       act(peers[seat]!, id, { type: 'commit', hash: await commitmentOf(now, seat, amount, `n${seat}`) })))
@@ -269,10 +319,10 @@ describe('入札', () => {
   it('全員が出してから公開し、最高額が落札する', async () => {
     const id = await setup(3, dealFirst('sealed'))
     await commitAll(id, [5, 30, 20])
-    await settle(id, 7)
+    await settle(id, 8)
     await Promise.all([5, 30, 20].map((amount, seat) =>
       act(peers[seat]!, id, { type: 'reveal', amount, nonce: `n${seat}` })))
-    await settle(id, 10)
+    await settle(id, 11)
     const views = await Promise.all(peers.map(peer => viewOf(peer, id)))
     expect(views[0]!.state.money).toEqual([130, 70, 100])
     expect(views[0]!.commits).toEqual([null, null, null])
@@ -284,7 +334,7 @@ describe('入札', () => {
     const id = await setup(3, dealFirst('sealed'))
     await commitAll(id, [5, 30, 20])
     await expect(act(peers[1]!, id, { type: 'reveal', amount: 30, nonce: 'n1' })).rejects.toThrow('too early')
-    await settle(id, 7)
+    await settle(id, 8)
     await expect(act(peers[1]!, id, { type: 'reveal', amount: 31, nonce: 'n1' })).rejects.toThrow('does not match')
   })
 })
@@ -340,7 +390,7 @@ describe('通しプレイ', () => {
       return seed / 2_147_483_647
     }
     const id = await setup(3)
-    let count = 3
+    let count = 4
     for (let turn = 1; ; turn++) {
       const view = await viewOf(peers[0]!, id)
       if (view.status === 'finished') {

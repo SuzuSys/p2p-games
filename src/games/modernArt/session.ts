@@ -7,7 +7,10 @@ import { type Action, applyAction, createGame, currentOpenBid, type GameState, t
 /**
  * 署名付き行動ログから、モダンアートの進行状況を計算する。
  *
- * 山札の並びは最初の行動にそのまま含まれるため、ログを読めば全員の手札が分かる。
+ * ゲームは部屋ごとに 1 から番号を付け、前のゲームが終わると次の番号に進む。
+ * 各ゲームは、全員が Player か Spectator を選ぶロビーから始まり、start で対戦に移る。
+ *
+ * 山札の並びは start にそのまま含まれるため、ログを読めば全員の手札が分かる。
  * (山札の暗号化で置き換える予定)
  */
 
@@ -25,11 +28,19 @@ const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('pass') }),
 ])
 
+export const MIN_PLAYERS = 3
+export const MAX_PLAYERS = 5
+
+const chooseSchema = z.object({
+  type: z.literal('choose'),
+  choice: z.enum(['player', 'spectator', 'none']),
+  /** 満員のときに、代わりに枠を空ける切断中の人 */
+  absent: z.array(z.string()).optional(),
+})
+
 const startSchema = z.object({
   type: z.literal('start'),
-  game: z.literal('modernArt'),
-  version: z.literal(1),
-  players: z.array(z.object({ key: z.string(), name: z.string() })).min(3).max(5),
+  players: z.array(z.object({ key: z.string(), name: z.string() })).min(MIN_PLAYERS).max(MAX_PLAYERS),
   startSeat: z.number().int().min(0),
   /** 山札の位置ごとのカード番号 */
   deck: z.array(z.number()).length(CARDS.length),
@@ -38,10 +49,8 @@ const startSchema = z.object({
   && new Set(players.map(player => player.key)).size === players.length
   && CARDS.every((_, card) => deck.includes(card)))
 
-const payloadSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('accept') }),
-  /** 全員がそろう前に、自分の参加を取り消す。もう一度 accept できる */
-  z.object({ type: z.literal('leave') }),
+/** 対戦が始まった後の行動 */
+const moveSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('action'), action: actionSchema }),
   /** 入札額のハッシュ。全員分がそろってから reveal で金額を公開する */
   z.object({ type: z.literal('commit'), hash: z.string() }),
@@ -50,40 +59,59 @@ const payloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('cancel') }),
 ])
 
+const payloadSchema = z.union([chooseSchema, startSchema, moveSchema])
+
 export type Start = z.infer<typeof startSchema>
+export type Choice = z.infer<typeof chooseSchema>['choice']
+export type Move = z.infer<typeof moveSchema>
 export type Payload = z.infer<typeof payloadSchema>
 
 export interface HistoryItem {
   seat: Seat
-  payload: Payload
+  payload: Move
   /** 行き違いで無効になった */
   stale: boolean
 }
 
-export interface GameView {
+/** 開始前。人は公開鍵で表す */
+export interface LobbyView {
+  stage: 'lobby'
   id: string
+  /** broken: 違反があり続行できない */
+  status: 'waiting' | 'broken'
+  violation: string | null
+  /** 選んだ順 */
+  players: string[]
+  spectators: string[]
+  /** Player を選んだが、満員で認められなかった人 */
+  rejected: string[]
+}
+
+/** 開始後 */
+export interface GameView {
+  stage: 'game'
+  id: string
+  /** 採用された start のハッシュ */
+  start: string
   players: Start['players']
-  /** ゲームを始めた席 */
-  starter: Seat
   deck: number[]
-  accepted: boolean[]
-  /** inviting: 全員の参加を待っている。broken: 違反があり続行できない。canceled: 参加者が中止した */
-  status: 'inviting' | 'active' | 'finished' | 'broken' | 'canceled'
+  /** broken: 違反があり続行できない。canceled: 参加者が中止した */
+  status: 'active' | 'finished' | 'broken' | 'canceled'
   violation: string | null
   canceledBy: Seat | null
   state: GameState
   /** 進行中の入札で、各席が出したハッシュ */
   commits: (string | null)[]
   history: HistoryItem[]
-  /** 参加者でない人が書き込んだ行動。ゲームには反映しない */
+  /** Player でない人が書き込んだ行動。ゲームには反映しない */
   outsiders: string[]
 }
+
+export type RoomView = LobbyView | GameView
 
 export function createStart (players: Start['players']): Start {
   return {
     type: 'start',
-    game: 'modernArt',
-    version: 1,
     players: shuffle(players),
     startSeat: randomInt(players.length),
     deck: shuffle(CARDS.map((_, card) => card)),
@@ -92,82 +120,28 @@ export function createStart (players: Start['players']): Start {
 
 /** 別の人・別の競りのハッシュを使い回せないよう、対象を特定する値も含める */
 export function commitmentOf (view: GameView, seat: Seat, amount: number, nonce: string): Promise<string> {
-  return sha256(JSON.stringify([view.id, view.state.revealed.length, seat, amount, nonce]))
+  return sha256(JSON.stringify([view.id, view.start, view.state.revealed.length, seat, amount, nonce]))
 }
 
-/** 行動ログからゲームの状況を計算する。ゲームとして読めなければ null */
-export async function replay (id: string, entries: readonly Entry[]): Promise<GameView | null> {
-  const [first, ...rest] = sortEntries(entries).ordered
-  if (!first || first.hash !== id) {
-    return null
-  }
-  const start = startSchema.safeParse(first.payload)
-  if (!start.success) {
-    return null
-  }
-  const { players, startSeat, deck } = start.data
-  const starter = players.findIndex(player => player.key === first.author)
-  if (starter === -1) {
-    return null
-  }
+/** 行動ログからゲームの状況を計算する */
+export async function replay (id: string, entries: readonly Entry[]): Promise<RoomView> {
+  const { ordered } = sortEntries(entries)
+  const chosen = chooseStart(id, ordered)
+  return chosen ? play(id, ordered, chosen.entry, chosen.start) : replayLobby(id, ordered)
+}
 
-  const view: GameView = {
-    id,
-    players,
-    starter,
-    deck,
-    accepted: players.map((_, seat) => seat === starter),
-    status: 'inviting',
-    violation: null,
-    canceledBy: null,
-    state: createGame(players.length, startSeat),
-    commits: players.map(() => null),
-    history: [],
-    outsiders: [],
+function replayLobby (id: string, ordered: readonly Entry[]): LobbyView {
+  const view: LobbyView = {
+    stage: 'lobby', id, status: 'waiting', violation: null, players: [], spectators: [], rejected: [],
   }
-  const lastHash = new Map([[first.author, first.hash]])
-  const byHash = new Map(entries.map(entry => [entry.hash, entry]))
-  /** 各席の最新の参加 */
-  const joins: (string | null)[] = players.map((_, seat) => seat === starter ? first.hash : null)
-  /** 全員の参加を見たうえで行動している席 */
-  const informed = new Set<Seat>()
-
-  for (const entry of rest) {
-    const seat = players.findIndex(player => player.key === entry.author)
-    if (seat === -1) {
-      view.outsiders.push(entry.hash)
-      continue
-    }
-    const payload = payloadSchema.safeParse(entry.payload)
-    let violation: string | null
-    if (entry.prev !== (lastHash.get(entry.author) ?? null)) {
-      // 同じ人の行動は必ず一列に並ぶ。分岐していれば、人によって違う行動を見せている
-      violation = 'conflicting actions by the same player'
-    } else if (payload.success) {
-      const { type } = payload.data
-      if (view.status === 'active' && !informed.has(seat) && sawAll(entry, joins, byHash)) {
-        informed.add(seat)
-      }
-      if (type !== 'accept' && type !== 'leave' && type !== 'cancel' && !informed.has(seat)) {
-        // 参加の取り消しと行き違いになり、まだ始まっていないゲームに対する行動
-        view.history.push({ seat, payload: payload.data, stale: true })
-        violation = null
-      } else {
-        violation = await step(view, seat, payload.data)
-      }
-      if (type === 'accept' && !view.history.at(-1)!.stale) {
-        joins[seat] = entry.hash
-      }
-    } else {
-      violation = 'unknown action'
-    }
+  const lastHash = new Map<string, string>()
+  for (const entry of ordered) {
+    const violation = entry.prev === (lastHash.get(entry.author) ?? null)
+      ? stepLobby(view, entry)
+      : 'conflicting actions by the same person'
     if (violation !== null) {
       view.status = 'broken'
-      view.violation = `${players[seat]!.name}: ${violation}`
-      break
-    }
-    if (view.canceledBy !== null) {
-      // 中止と行き違いになった行動を違反にしないよう、これより後は読まない
+      view.violation = violation
       break
     }
     lastHash.set(entry.author, entry.hash)
@@ -175,8 +149,79 @@ export async function replay (id: string, entries: readonly Entry[]): Promise<Ga
   return view
 }
 
-/** entry の時点で、hashes の行動がすべて見えていたか */
-function sawAll (entry: Entry, hashes: readonly (string | null)[], byHash: Map<string, Entry>): boolean {
+/** ロビーを1手進める。違反ならその理由を返す */
+function stepLobby (view: LobbyView, { author, payload }: Entry): string | null {
+  const parsed = payloadSchema.safeParse(payload)
+  if (!parsed.success) {
+    return 'unknown action'
+  }
+  if (parsed.data.type === 'start') {
+    return checkStart(view, author, parsed.data)
+  }
+  if (parsed.data.type !== 'choose') {
+    return 'the game has not started'
+  }
+
+  const { choice, absent = [] } = parsed.data
+  if (choice === 'player' && view.players.includes(author)) {
+    return null
+  }
+  for (const list of [view.players, view.spectators, view.rejected]) {
+    const at = list.indexOf(author)
+    if (at !== -1) {
+      list.splice(at, 1)
+    }
+  }
+  if (choice === 'spectator') {
+    view.spectators.push(author)
+  } else if (choice === 'player') {
+    if (view.players.length >= MAX_PLAYERS) {
+      view.players = view.players.filter(key => !absent.includes(key))
+    }
+    // 同時に選ばれて定員を超えたら、並び順で後の人を認めない
+    const list = view.players.length < MAX_PLAYERS ? view.players : view.rejected
+    list.push(author)
+  }
+  return null
+}
+
+function checkStart (lobby: LobbyView, author: string, start: Start): string | null {
+  if (!start.players.some(player => player.key === author)) {
+    return 'started by someone who is not a player'
+  }
+  return start.players.every(player => lobby.players.includes(player.key))
+    ? null
+    : 'started with someone who did not choose to play'
+}
+
+/**
+ * 採用する start を選ぶ。
+ *
+ * start は、押した人に見えていた行動だけで検証する。後から届いた選択によって、始まったゲームを変えないため。
+ * 同時に押されたら、全員が同じ start を選ぶよう、ハッシュの小さい方にする。
+ */
+function chooseStart (id: string, ordered: readonly Entry[]): { entry: Entry, start: Start } | undefined {
+  const byHash = new Map(ordered.map(entry => [entry.hash, entry]))
+  const valid: { entry: Entry, start: Start }[] = []
+  for (const entry of ordered) {
+    const start = startSchema.safeParse(entry.payload)
+    if (!start.success) {
+      continue
+    }
+    const seen = ancestorsOf(entry, byHash)
+    if (valid.some(other => seen.has(other.entry.hash))) {
+      continue
+    }
+    const lobby = replayLobby(id, sortEntries(ordered.filter(other => seen.has(other.hash))).ordered)
+    if (lobby.status === 'waiting' && checkStart(lobby, entry.author, start.data) === null) {
+      valid.push({ entry, start: start.data })
+    }
+  }
+  return valid.toSorted((a, b) => a.entry.hash < b.entry.hash ? -1 : 1)[0]
+}
+
+/** entry の時点で見えていた行動 */
+function ancestorsOf (entry: Entry, byHash: Map<string, Entry>): Set<string> {
   const seen = new Set<string>()
   const stack = [entry]
   while (stack.length > 0) {
@@ -189,11 +234,73 @@ function sawAll (entry: Entry, hashes: readonly (string | null)[], byHash: Map<s
       }
     }
   }
-  return hashes.every(hash => hash !== null && seen.has(hash))
+  return seen
+}
+
+async function play (id: string, ordered: readonly Entry[], first: Entry, start: Start): Promise<GameView> {
+  const { players, startSeat, deck } = start
+  const view: GameView = {
+    stage: 'game',
+    id,
+    start: first.hash,
+    players,
+    deck,
+    status: 'active',
+    violation: null,
+    canceledBy: null,
+    state: createGame(players.length, startSeat),
+    commits: players.map(() => null),
+    history: [],
+    outsiders: [],
+  }
+  const lastHash = new Map<string, string>()
+  /** 採用された start と、それを見たうえでの行動 */
+  const informed = new Set([first.hash])
+
+  for (const entry of ordered) {
+    const seat = players.findIndex(player => player.key === entry.author)
+    const conflicting = entry.prev !== (lastHash.get(entry.author) ?? null)
+    lastHash.set(entry.author, entry.hash)
+    if ([entry.prev, ...entry.heads].some(hash => hash !== null && informed.has(hash))) {
+      informed.add(entry.hash)
+    }
+
+    const payload = payloadSchema.safeParse(entry.payload)
+    let violation: string | null = null
+    if (seat === -1) {
+      const isMove = !payload.success || (payload.data.type !== 'choose' && payload.data.type !== 'start')
+      if (isMove && informed.has(entry.hash)) {
+        view.outsiders.push(entry.hash)
+      }
+    } else if (conflicting) {
+      // 同じ人の行動は必ず一列に並ぶ。分岐していれば、人によって違う行動を見せている
+      violation = 'conflicting actions by the same player'
+    } else if (!payload.success) {
+      violation = 'unknown action'
+    } else if (payload.data.type !== 'choose' && payload.data.type !== 'start') {
+      if (informed.has(entry.hash) || payload.data.type === 'cancel') {
+        violation = await step(view, seat, payload.data)
+      } else {
+        // 同時に押されて採用されなかった start に対する行動
+        view.history.push({ seat, payload: payload.data, stale: true })
+      }
+    }
+
+    if (violation !== null) {
+      view.status = 'broken'
+      view.violation = `${players[seat]!.name}: ${violation}`
+      break
+    }
+    if (view.canceledBy !== null) {
+      // 中止と行き違いになった行動を違反にしないよう、これより後は読まない
+      break
+    }
+  }
+  return view
 }
 
 /** view を1手進める。違反ならその理由を返す */
-async function step (view: GameView, seat: Seat, payload: Payload): Promise<string | null> {
+async function step (view: GameView, seat: Seat, payload: Move): Promise<string | null> {
   if (payload.type === 'cancel') {
     // 最後の行動と行き違いになった中止は、違反ではなく無効にする
     const stale = view.status === 'finished'
@@ -204,20 +311,6 @@ async function step (view: GameView, seat: Seat, payload: Payload): Promise<stri
     view.history.push({ seat, payload, stale })
     return null
   }
-  if (payload.type === 'accept' || payload.type === 'leave') {
-    // 取り消しと行き違いで全員がそろうと、本人の見ていた状況とずれるので、違反ではなく無効にする
-    const joining = payload.type === 'accept'
-    const stale = view.status !== 'inviting' || view.accepted[seat] === joining
-    if (!stale) {
-      view.accepted[seat] = joining
-      if (view.accepted.every(Boolean)) {
-        view.status = 'active'
-      }
-    }
-    view.history.push({ seat, payload, stale })
-    return null
-  }
-
   let action: Action
   switch (payload.type) {
     case 'commit': {
@@ -265,33 +358,37 @@ async function step (view: GameView, seat: Seat, payload: Payload): Promise<stri
   return null
 }
 
-/** 招待中か対戦中で、まだ終わっていない */
-export function isOngoing (view: GameView): boolean {
-  return view.status === 'inviting' || view.status === 'active'
+export function isOver (view: RoomView): boolean {
+  return view.status !== 'waiting' && view.status !== 'active'
 }
 
-/** 対戦中か、参加している人がいる招待。この間は新しいゲームを始められない */
-export function isOccupied (view: GameView): boolean {
-  return view.status === 'active' || (view.status === 'inviting' && view.accepted.some(Boolean))
+export function gameId (number: number): string {
+  return `modernArt/${number}`
 }
 
-/**
- * ルームで進行中のゲーム。同時に進行できるのは1つだけ。
- *
- * 同時に始められた場合も全員が同じゲームを選ぶよう、対戦中、参加者のいる招待、誰も参加していない招待の順に
- * 優先し、同じ状態なら ID の小さい方にする。
- */
-export function roomGame (views: Iterable<GameView>): GameView | undefined {
-  const ongoing = [...views].filter(view => isOngoing(view)).toSorted((a, b) => a.id < b.id ? -1 : 1)
-  return ongoing.find(view => view.status === 'active') ?? ongoing.find(view => isOccupied(view)) ?? ongoing[0]
+/** gameId の番号。モダンアートのゲームでなければ null */
+export function gameNumber (id: string): number | null {
+  const match = /^modernArt\/([1-9]\d*)$/.exec(id)
+  return match ? Number(match[1]) : null
+}
+
+/** ルームで今進行中のゲーム。番号順で最初の、終わっていないもの */
+export function roomGame (views: ReadonlyMap<string, RoomView>): RoomView {
+  for (let number = 1; ; number++) {
+    const id = gameId(number)
+    const view = views.get(id)
+    if (!view) {
+      return replayLobby(id, [])
+    }
+    if (!isOver(view)) {
+      return view
+    }
+  }
 }
 
 /** 今、行動を待たれている席 */
 export function waitingSeats (view: GameView): Seat[] {
   const seats = view.players.map((_, seat) => seat)
-  if (view.status === 'inviting') {
-    return seats.filter(seat => !view.accepted[seat])
-  }
   if (view.status !== 'active') {
     return []
   }
