@@ -1,9 +1,10 @@
-import type { Action } from '@/games/modernArt/engine'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, toRaw, watch } from 'vue'
+import { findBadStep } from '@/games/modernArt/deck'
 import {
-  type Choice, commitmentOf, createStart, gameNumber, type GameView, isOver, MAX_PLAYERS, MIN_PLAYERS,
-  type Payload, replay, roomGame, type RoomView, waitingSeats,
+  type Choice, commitmentOf, createSecret, createStart, dealtRounds, type GameAction, gameNumber, type GameSecret,
+  type GameView, isOver, MAX_PLAYERS, MIN_PLAYERS, openDeal, type OpenedCard, type Payload, pendingSetup,
+  prepareSetup, replay, roomGame, type RoomView, waitingSeats,
 } from '@/games/modernArt/session'
 import { type BrowserProfile, openProfile } from '@/p2p/browserStorage'
 import { randomToken } from '@/p2p/crypto'
@@ -30,8 +31,16 @@ export const useModernArtStore = defineStore('modernArt', () => {
   const alerts = ref<string[]>([])
   const error = ref('')
   const busy = ref(false)
-  /** 公開を試みた入札のハッシュ。二重の公開と、失敗時の無限の再試行を防ぐ */
-  const revealed = new Set<string>()
+  /** 自動で試みた行動。二重の実行と、失敗時の無限の再試行を防ぐ */
+  const attempted = new Set<string>()
+  /** 自動の行動を1つずつ順番に行うための印 */
+  let automating = false
+  /** automating の間に、また呼ばれた */
+  let automateAgain = false
+  /** 自分に配られ、読めたカード。ゲーム(start)ごと、位置ごと */
+  const openedCards = shallowRef(new Map<string, Map<number, OpenedCard>>())
+  /** 終了後の山札の検証結果。start ごと */
+  const verified = ref(new Map<string, 'checking' | 'ok' | 'failed'>())
   /** 自分の画面で閉じたゲーム */
   const closed = ref(new Set<string>())
 
@@ -116,9 +125,19 @@ export const useModernArtStore = defineStore('modernArt', () => {
   /** 切断中の参加者。戻るまでゲームを停止する */
   const missing = computed(() => {
     const present = new Set(candidates.value.map(player => player.key))
-    return current.value?.status === 'active'
+    return current.value && !isOver(current.value)
       ? current.value.players.filter(player => !present.has(player.key))
       : []
+  })
+
+  /** 自分の手札。まだ読めていないカードは card がない */
+  const hand = computed(() => {
+    const view = current.value
+    if (!view || view.status === 'preparing') {
+      return []
+    }
+    const cards = openedCards.value.get(view.start)
+    return (view.state.hands[mySeat.value] ?? []).map(slot => ({ slot, card: cards?.get(slot)?.card }))
   })
 
   const canAct = computed(() =>
@@ -128,6 +147,8 @@ export const useModernArtStore = defineStore('modernArt', () => {
     && !!current.value
     // 入札額の公開は自動で行うので、操作を待たない
     && !(current.value.state.phase.type === 'sealed' && !current.value.commits.includes(null))
+    && current.value.status === 'active'
+    && hand.value.every(({ card }) => card !== undefined)
     && waitingSeats(current.value).includes(mySeat.value))
 
   function raise (text: string): void {
@@ -158,8 +179,26 @@ export const useModernArtStore = defineStore('modernArt', () => {
       if (view.stage === 'game') {
         notifyGame(view, before?.stage === 'game' ? before : undefined)
       }
+      if (view.stage === 'game' && (before || view.id === current.value?.id)) {
+        void verify(view)
+      }
     }
-    void revealBid()
+    void runAutomatic()
+  }
+
+  /** 終了後に全員の秘密がそろったら、山札が正しく作られていたかを検証する */
+  async function verify ({ start, status, setup }: GameView): Promise<void> {
+    const secrets = setup.secrets.filter(secret => secret !== null)
+    if (status !== 'finished' || secrets.length < setup.secrets.length || verified.value.has(start)) {
+      return
+    }
+    const results = verified.value
+    results.set(start, 'checking')
+    const bad = await findBadStep(setup.decks, secrets)
+    results.set(start, bad === null ? 'ok' : 'failed')
+    if (bad !== null && results === verified.value) {
+      raise('The deck of the last game was not shuffled correctly. Its result cannot be trusted.')
+    }
   }
 
   function notifyGame (view: GameView, before: GameView | undefined): void {
@@ -193,6 +232,9 @@ export const useModernArtStore = defineStore('modernArt', () => {
       alerts.value = []
       error.value = ''
       closed.value = new Set()
+      attempted.clear()
+      openedCards.value = new Map()
+      verified.value = new Map()
     })
     if (!room) {
       return
@@ -204,7 +246,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
         profile.release()
         return
       }
-      const log: GameLog = new GameLog(room.yDoc.getArray<unknown>('gameLog/v2'), profile.identity, profile.log, {
+      const log: GameLog = new GameLog(room.yDoc.getArray<unknown>('gameLog/v3'), profile.identity, profile.log, {
         onChange: ids => void refresh(log, ids),
         onAlert: alert => raise(ALERT_TEXTS[alert]),
       })
@@ -234,17 +276,20 @@ export const useModernArtStore = defineStore('modernArt', () => {
     try {
       await log.append(id, payload, async entries => {
         const before = await replay(id, entries.slice(0, -1))
-        if (isOver(before)) {
+        // 山札の秘密の公開だけは、終了後に行う
+        if (isOver(before) && payload.type !== 'disclose') {
           throw new Error('The game is already over.')
         }
         if (before.stage === 'game' && (payload.type === 'choose' || payload.type === 'start')) {
           throw new Error('The game has already started.')
         }
         const view = await replay(id, entries)
-        if (view.status === 'broken') {
+        // report は、ゲームを止めるために送る
+        if (view.status === 'broken' && payload.type !== 'report') {
           throw new Error(view.violation ?? 'This action is not allowed.')
         }
-        if (view.stage === 'game' ? view.history.at(-1)?.stale : view.rejected.includes(myKey.value!)) {
+        const added = view.stage === 'game' && before.stage === 'game' && view.history.length > before.history.length
+        if (view.stage === 'game' ? added && view.history.at(-1)!.stale : view.rejected.includes(myKey.value!)) {
           throw new Error(view.stage === 'game' ? 'The game has just changed. Please try again.' : 'The game is full.')
         }
       })
@@ -253,8 +298,8 @@ export const useModernArtStore = defineStore('modernArt', () => {
     } finally {
       busy.value = false
     }
-    // 待っている間に全員の入札がそろった場合に備える
-    void revealBid()
+    // 待っている間に、自動で行う行動が必要になった場合に備える
+    void runAutomatic()
   }
 
   /** Player か Spectator を選ぶ。none で未選択に戻す */
@@ -280,9 +325,18 @@ export const useModernArtStore = defineStore('modernArt', () => {
     return send(id, { type: 'cancel' })
   }
 
-  async function act (action: Exclude<Action, { type: 'sealedBid' }>): Promise<void> {
+  async function act (action: GameAction): Promise<void> {
     if (canAct.value) {
       await send(current.value!.id, { type: 'action', action })
+    }
+  }
+
+  /** 手札からカードを出す。本物であることを示すため、全員分の鍵も公開する */
+  async function playCard (type: 'play' | 'addSecond', slot: number): Promise<void> {
+    const cards = current.value && openedCards.value.get(current.value.start)
+    const found = cards?.get(slot)
+    if (found) {
+      await act({ type, slot, card: found.card, keys: found.keys })
     }
   }
 
@@ -304,36 +358,122 @@ export const useModernArtStore = defineStore('modernArt', () => {
     await send(view.id, { type: 'commit', hash })
   }
 
-  /** 全員の入札がそろったら、自分の金額を自動で公開する */
-  async function revealBid (): Promise<void> {
-    const view = current.value
-    const { profile } = connection.value ?? {}
-    if (!view || !profile || busy.value || alerts.value.length > 0) {
+  /** 準備・配札・入札の公開・検証のうち、今必要なものを自動で行う */
+  async function runAutomatic (): Promise<void> {
+    automateAgain = true
+    if (automating) {
       return
     }
+    automating = true
+    try {
+      // 1つ進むと次の行動が必要になることがあるので、なくなるまで続ける
+      while (automateAgain) {
+        automateAgain = false
+        if (await automate()) {
+          automateAgain = true
+        }
+      }
+    } catch (error_) {
+      error.value = messageOf(error_)
+    } finally {
+      automating = false
+    }
+  }
+
+  /** 自動の行動を1つ行う。行うものがなければ false */
+  async function automate (): Promise<boolean> {
+    const target = connection.value
+    if (!target || busy.value || alerts.value.length > 0) {
+      return false
+    }
+    // 終わったゲームでも、山札の秘密の公開が残っていることがある
+    const views = [...ended.value, ...active.value ? [active.value] : []]
+    for (const view of views) {
+      const seat = view.players.findIndex(player => player.key === myKey.value)
+      if (seat === -1) {
+        continue
+      }
+      const pending = pendingSetup(view, seat)
+      if (pending !== null && attempt(view, pending)) {
+        const step = await prepareSetup(view, seat, await secretOf(target.profile, view, pending === 'envelope'))
+        if (connection.value === target) {
+          await send(view.id, step)
+        }
+        return true
+      }
+      if (!isOver(view) && (await openCards(target, view, seat) || await revealBid(target.profile, view, seat))) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** 初めて試みるなら true */
+  function attempt (view: GameView, name: string): boolean {
+    const key = `${view.start}/${name}`
+    if (attempted.has(key)) {
+      return false
+    }
+    attempted.add(key)
+    return true
+  }
+
+  async function secretOf (profile: BrowserProfile, view: GameView, create: boolean): Promise<GameSecret> {
+    const name = `game/${view.start}`
+    const saved = profile.getSecret(name)
+    if (saved !== null) {
+      return JSON.parse(saved)
+    }
+    if (!create) {
+      throw new Error('Your deck keys are missing from this browser, so you cannot continue this game.')
+    }
+    const secret = await createSecret()
+    profile.setSecret(name, JSON.stringify(secret))
+    return secret
+  }
+
+  /** 新しく配られたカードを読む */
+  async function openCards (target: Connection, view: GameView, seat: number): Promise<boolean> {
+    const round = dealtRounds(view).find(number => attempt(view, `open/${number}`))
+    if (round === undefined) {
+      return false
+    }
+    const cards = await openDeal(view, seat, round, await secretOf(target.profile, view, false))
+    if (connection.value !== target) {
+      return true
+    }
+    if (cards) {
+      const known = openedCards.value.get(view.start) ?? []
+      openedCards.value = new Map(openedCards.value).set(view.start, new Map([...known, ...cards]))
+    } else {
+      await send(view.id, { type: 'report' })
+    }
+    return true
+  }
+
+  /** 全員の入札がそろったら、自分の金額を自動で公開する */
+  async function revealBid (profile: BrowserProfile, view: GameView, seat: number): Promise<boolean> {
     const { phase } = view.state
-    const seat = mySeat.value
-    if (seat === -1 || view.status !== 'active' || phase.type !== 'sealed' || view.commits.includes(null) || phase.amounts[seat] !== null) {
-      return
+    if (view.status !== 'active' || phase.type !== 'sealed' || view.commits.includes(null) || phase.amounts[seat] !== null) {
+      return false
     }
     const hash = view.commits[seat]!
-    if (revealed.has(hash)) {
-      return
+    if (!attempt(view, hash)) {
+      return false
     }
-    revealed.add(hash)
     const secret = profile.getSecret(hash)
     if (secret === null) {
-      error.value = 'Your bid is missing from this browser, so it cannot be revealed.'
-      return
+      throw new Error('Your bid is missing from this browser, so it cannot be revealed.')
     }
     await send(view.id, { type: 'reveal', ...JSON.parse(secret) })
+    return true
   }
 
   /** 異常を確認したうえで再開する */
   function dismissAlerts (): void {
     alerts.value = []
-    revealed.clear()
-    void revealBid()
+    attempted.clear()
+    void runAutomatic()
   }
 
   /** 終わったゲームの盤面を閉じる。さらに前のゲームが現れないよう、まとめて閉じる */
@@ -344,7 +484,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
   }
 
   return {
-    connection, active, current, lobby, mySeat, missing, alerts, error, busy, canAct, canPlay, canStart, startBlocker,
-    choose, startGame, cancelGame, act, commitBid, dismissAlerts, closeEnded,
+    connection, active, current, lobby, mySeat, missing, alerts, error, busy, canAct, canPlay, canStart, startBlocker, hand, verified,
+    choose, startGame, cancelGame, act, playCard, commitBid, dismissAlerts, closeEnded,
   }
 })

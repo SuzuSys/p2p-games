@@ -56,10 +56,10 @@ export async function openProfile (roomId: string): Promise<BrowserProfile> {
         identity: await importIdentity(key),
         log: {
           load: () => {
-            const saved: unknown = JSON.parse(localStorage.getItem(`${base}:log/v2`) ?? '[]')
+            const saved: unknown = JSON.parse(localStorage.getItem(`${base}:log/v3`) ?? '[]')
             return Array.isArray(saved) ? saved : []
           },
-          save: raws => localStorage.setItem(`${base}:log/v2`, JSON.stringify(raws)),
+          save: raws => localStorage.setItem(`${base}:log/v3`, JSON.stringify(raws)),
         },
         getSecret: name => localStorage.getItem(`${base}:secret:${name}`),
         setSecret: (name, value) => localStorage.setItem(`${base}:secret:${name}`, value),
