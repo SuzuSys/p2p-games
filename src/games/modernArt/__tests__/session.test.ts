@@ -406,16 +406,17 @@ describe('中止', () => {
       const prev = entries.findLast(entry => entry.author === peer.identity.publicKey)!.hash
       return { game: id, prev, heads: entries.filter(entry => entry.hash !== prev).map(entry => entry.hash) }
     }
-    const canceled = await sealEntry(peers[1]!.identity, { ...linksOf(peers[1]!), payload: cancel })
+    const rotate = (heads: string[], at: number) => [...heads.slice(at), ...heads.slice(0, at)]
     const { heads, ...links } = linksOf(peers[0]!)
-    // 並び順はハッシュで決まるので、heads の順番だけを変えて、両方の順序が現れるまで繰り返す
+    const other = linksOf(peers[1]!)
+    // 並び順はハッシュで決まるので、両方の heads の順番を変えて、両方の順序が現れるまで繰り返す
     const played = new Set<boolean>()
     for (let i = 0; i < 200 && played.size < 2; i++) {
       const at = i % heads.length
-      const shifted = [...heads.slice(at), ...heads.slice(0, at)]
+      const canceled = await sealEntry(peers[1]!.identity, { ...other, heads: rotate(other.heads, at), payload: cancel })
       const [slot, opened] = [...base.hands[0]!][Math.floor(i / heads.length) % 10]!
       const payload = action({ type: 'play', slot, ...opened })
-      const move = await sealEntry(peers[0]!.identity, { ...links, heads: shifted, payload })
+      const move = await sealEntry(peers[0]!.identity, { ...links, heads: rotate(heads, at), payload })
       const view = await replay(id, [...entries, canceled, move]) as GameView
       expect(view).toMatchObject({ status: 'canceled', canceledBy: 1, violation: null })
       expect(await replay(id, [move, canceled, ...entries])).toEqual(view)

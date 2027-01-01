@@ -36,11 +36,10 @@
   import { toTypedSchema } from '@vee-validate/zod'
   import { useField, useForm } from 'vee-validate'
   import { z } from 'zod'
+  import { USERNAME_MAX } from '@/chat/messages'
   import { useAppStore } from '@/stores/app'
 
   const store = useAppStore()
-
-  const USERNAME_MAX = 8
 
   const { meta, isSubmitting, handleSubmit } = useForm({
     validationSchema: toTypedSchema(z.object({

@@ -4,11 +4,8 @@
  * Bootstraps Vuetify and other plugins then mounts the App`
  */
 
-import { enableVueBindings } from '@syncedstore/core'
 // Composables
 import { createApp } from 'vue'
-// CRDT
-import * as Vue from 'vue'
 
 // Plugins
 import { registerPlugins } from '@/plugins'
@@ -18,8 +15,6 @@ import App from './App.vue'
 import 'unfonts.css'
 import './styles/tailwind.css'
 import './styles/main.scss'
-
-enableVueBindings(Vue)
 
 const app = createApp(App)
 
