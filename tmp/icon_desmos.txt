@@ -1,0 +1,121 @@
+35: Open
+38, 39, 40, 41: Sealed
+54: Once Around
+74: Fixed
+77, 81: Double
+
+[基底座標]
+2: \left(a_{open},\ b_{open}\right)
+3: \left(a_{sealed},\ b_{sealed}\right)
+4: \left(a_{once},b_{once}\right)
+5: \left(a_{fix},b_{fix}\right)
+6: \left(a_{double},\ b_{double}\right)
+[基底座標パラメータ]
+8: a_{open}=1.47
+9: b_{open}=1.98
+10: a_{sealed}=2.94
+11: b_{sealed}=1.98
+12: a_{once}=4.35
+13: b_{once}=2
+14: a_{fix}=5.62
+15: b_{fix}=1.95
+16: a_{double}=7.1
+17: b_{double}=1.92
+[形状パラメータ]
+19: x_{0}=0.8
+20: y_{0}=0.08
+21: u=0.08
+22: v=0
+23: v_{2}=0
+24: h=0
+25: \theta_{0}=\tan^{-1}\left(-\frac{1-2y_{0}}{3-7x_{0}}\right)
+26: w=2y_{0}\cos\theta_{0}
+[Open]
+28: f_{1}\left(x\right)=x\tan\theta_{0}
+29: f_{2}\left(x\right)=-\left(x-2x_{0}\right)\tan\theta_{0}
+30: f_{3}\left(x\right)=\left(x-\left(2-4x_{0}\right)\right)\tan\theta_{0}
+31: f_{4}\left(x\right)=-\left(x-\left(6x_{0}-2\right)\right)\tan\theta_{0}
+32: x_{r}=x_{0}-\frac{y_{0}}{\tan\theta_{0}}
+33: x_{l}=1-\left(x_{0}-\frac{y_{0}}{\tan\theta_{0}}\right)
+34: [table] (x_{open}, y_{open})
+  0, 0
+  x_{0}, f_{1}\left(x_{0}\right)
+  1, f_{2}\left(1\right)
+  1, f_{2}\left(1\right)+2y_{0}
+  x_{l}, f_{3}\left(x_{l}\right)
+  x_{0}, f_{3}\left(x_{0}\right)
+  1, f_{4}\left(1\right)
+  1, f_{4}\left(1\right)+2y_{0}
+  1-x_{0}, 1
+  1-x_{0}+\frac{y_{0}-2y_{0}}{2\tan\theta_{0}}, \frac{3y_{0}}{2}+\left(7x_{0}-3\right)\tan\theta_{0}
+  1-x_{0}-\frac{2y_{0}}{\tan\theta_{0}+\tan\left(\frac{\pi}{2}-\theta_{0}\right)}, \tan\left(\theta_{0}\right)\left(7x_{0}-3+\frac{2y_{0}}{\tan\theta_{0}+\tan\left(\frac{\pi}{2}-\theta_{0}\right)}\right)
+  x_{r}, f_{4}\left(x_{r}\right)
+  0, f_{3}\left(0\right)+2y_{0}
+  0, f_{3}\left(0\right)
+  1-x_{0}, f_{2}\left(1-x_{0}\right)
+  x_{r}, f_{2}\left(x_{r}\right)
+  0, 2y_{0}
+35: \operatorname{polygon}\left(x_{open},\ y_{open}\ \ \right)+\left(a_{open},\ b_{open}\right)
+[Sealed]
+37: [table] (x_{sealed}, y_{sealed})
+  \frac{w}{\sqrt{2}}, 0
+  0, \frac{w}{\sqrt{2}}
+  0.5-\frac{u}{\sqrt{2}}-\frac{w}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}-2\theta_{0}\right)\right)}, 0.5-\frac{u}{\sqrt{2}}-\frac{w\tan\left(\frac{\pi}{4}-2\theta_{0}\right)}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}-2\theta_{0}\right)\right)}
+  0.5-\frac{u}{\sqrt{2}}, 0.5-\frac{u}{\sqrt{2}}
+  0.5-\frac{u}{\sqrt{2}}+\frac{w}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}+2\theta_{0}\right)\right)}, 0.5-\frac{u}{\sqrt{2}}+\frac{w\tan\left(\frac{\pi}{4}+2\theta_{0}\right)}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}+2\theta_{0}\right)\right)}
+38: \operatorname{polygon}\left(x_{sealed},\ y_{sealed}\right)+\left(a_{sealed},\ b_{sealed}\right)
+39: \operatorname{polygon}\left(1-x_{sealed},\ 1-y_{sealed}\right)+\left(a_{sealed},\ b_{sealed}\right)
+40: \operatorname{polygon}\left(1-x_{sealed},\ y_{sealed}\right)+\left(a_{sealed},\ b_{sealed}\right)
+41: \operatorname{polygon}\left(x_{sealed},\ 1-y_{sealed}\right)+\left(a_{sealed},\ b_{sealed}\right)
+[Once Around]
+43: f_{tx}\left(t,\ \theta\right)=\left(0.5-v-\frac{w}{2}\right)\left(1+t\tan\left(2\theta_{0}\right)\right)\cos\left(\theta\right)+0.5
+44: f_{ty}\left(t,\theta\right)=\left(0.5-v-\frac{w}{2}\right)\left(1+t\tan\left(2\theta_{0}\right)\right)\sin\left(\theta\right)+0.5
+45: t_{0}=\frac{w}{\left(1-2v-w\right)\tan\left(2\theta_{0}\right)}
+46: T_{list}=\left[t_{0},\ t_{0},\ 2\pi-t_{0},\ t_{0},\ t_{0},\ 2\pi-t_{0}\right]
+47: S_{list}\left(i\right)=\sum_{n=1}^{i}T_{list}\left[n\right]
+48: L_{1}=\left(f_{tx}\left(t-t_{0},\ t-t_{0}-\frac{\pi}{4}\right),\ f_{ty}\left(t-t_{0},\ -t+t_{0}+\frac{\pi}{4}\right)\right)
+49: L_{2}=\left(f_{tx}\left(t-t_{0},\ t-t_{0}+\frac{\pi}{4}\right),\ f_{ty}\left(t-t_{0},\ t-t_{0}+\frac{\pi}{4}\right)\right)
+50: L_{3}=\left(\left(0.5-v\right)\cos\left(t-t_{0}+\frac{\pi}{4}\right)+0.5,\left(0.5-v\right)\sin\left(t-t_{0}+\frac{\pi}{4}\right)+0.5\right)
+51: L_{4}=\left(f_{tx}\left(-t+2\pi+2t_{0},\ -t+t_{0}+\frac{\pi}{4}\right),\ \ f_{ty}\left(-t+2\pi+2t_{0},\ -t+t_{0}+\frac{\pi}{4}\right)\right)
+52: L_{5}=\left(f_{tx}\left(-t+2\pi+2t_{0},\ t+\frac{\pi}{4}-3t_{0}\right),\ f_{ty}\left(-t+2\pi+2t_{0},\ t+\frac{\pi}{4}-3t_{0}\right)\right)
+53: L_{6}=\left(\left(0.5-v-w\right)\cos\left(-t+\frac{\pi}{4}+3t_{0}\right)+0.5,\left(0.5-v-w\right)\sin\left(-t+\frac{\pi}{4}+3t_{0}\right)+0.5\right)
+54: \left(a_{once},b_{once}\right)+\left\{0\le t\le S_{list}\left(1\right):\ L_{1},\ t\le S_{list}\left(2\right):\ L_{2},\ t\le S_{list}\left(3\right):\ L_{3},\ t\le S_{list}\left(4\right):\ L_{4},\ t\le S_{list}\left(5\right):\ L_{5},\ t\le S_{list}\left(6\right):\ L_{6}\right\}
+[Fixed]
+56: \theta_{1}=\sin^{-1}\left(\frac{w}{1-2\left(v_{2}+w\right)}\right)
+57: \theta_{2}=\sin^{-1}\left(\frac{w}{1-2v_{2}}\right)
+58: d_{1}=\operatorname{distance}\left(\left(\left(0.5-v_{2}-w\right)\cos\left(\frac{3\pi}{4}+\theta_{1}\right)+0.5,-\left(0.5-v_{2}-w\right)\sin\left(\frac{3\pi}{4}+\theta_{1}\right)+0.5\right),\ \left(-\frac{w}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}+2\theta_{0}\right)\right)},\ -\frac{w}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}+2\theta_{0}\right)\right)}\tan\left(\frac{\pi}{4}+2\theta_{0}\right)\right)\right)
+59: d_{2}=\operatorname{distance}\left(\left(\frac{w}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}+\theta_{2}\right)\right)}+0.5,\ \frac{w}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}+\theta_{2}\right)\right)}\tan\left(\frac{\pi}{4}+\theta_{2}\right)+0.5\right),\ \left(\frac{t_{1}}{\tan\left(\frac{\pi}{4}-2\theta_{0}\right)},\ t_{1}\right)\right)
+60: d_{3}=\operatorname{distance}\left(\left(\left(0.5-v_{2}\right)\cos\left(\pi-\theta_{2}-\frac{3\pi}{4}\right)+0.5,\ \left(0.5-v_{2}\right)\sin\left(\pi-\theta_{2}-\frac{3\pi}{4}\right)+0.5\right),\ \left(1,\ 1-\frac{w}{\sqrt{2}}\right)\right)
+61: d_{4}=\ \operatorname{distance}\left(\left(\left(0.5-v_{2}-w\right)\cos\left(\frac{\pi}{4}+\theta_{1}\right)+0.5,\left(0.5-v_{2}-w\right)\sin\left(\frac{\pi}{4}+\theta_{1}\right)+0.5\right),\ \left(1-\frac{w}{\sqrt{2}},\ 1\right)\right)
+62: t_{1}=-\frac{w}{\sqrt{2}\left(1-\tan\left(\frac{\pi}{4}+2\theta_{0}\right)\right)}
+63: t_{list}=\left[\pi+2\theta_{1},\ \frac{d_{1}}{\sqrt{2}},\ t_{1},\ t_{1},\frac{d_{2}}{\sqrt{2}},\pi-2\theta_{2},\ \frac{d_{3}}{\sqrt{2}},\ \frac{w}{\sqrt{2}},\frac{d_{4}}{\sqrt{2}}\right]
+64: s_{list}\left(i\right)=\sum_{n=1}^{i}t_{list}\left[n\right]
+65: l_{1}=\left(\left(0.5-v_{2}-w\right)\cos\left(\frac{\pi}{4}+\theta_{1}-t\right)+0.5,\left(0.5-v_{2}-w\right)\sin\left(\frac{\pi}{4}+\theta_{1}-t\right)+0.5\right)
+66: l_{2}=\left(-t+s_{list}\left(1\right)+\left(0.5-v_{2}-w\right)\cos\left(\frac{3\pi}{4}+\theta_{1}\right)+0.5,-t+s_{list}\left(1\right)-\left(0.5-v_{2}-w\right)\sin\left(\frac{3\pi}{4}+\theta_{1}\right)+0.5\right)
+67: l_{3}=\left(-t+s_{list}\left(3\right),\ \left(-t\ +s_{list}\left(3\right)\right)\tan\left(\frac{\pi}{4}+2\theta_{0}\right)\right)
+68: l_{4}=\left(\frac{t-s_{list}\left(3\right)}{\tan\left(\frac{\pi}{4}-2\theta_{0}\right)},t-s_{list}\left(3\right)\right)
+69: l_{5}=\left(t+\frac{t_{1}}{\tan\left(\frac{\pi}{4}-2\theta_{0}\right)}-s_{list}\left(4\right),\ t+t_{1}-s_{list}\left(4\right)\right)
+70: l_{6}=\left(\left(0.5-v_{2}\right)\cos\left(t-\frac{3\pi}{4}+\theta_{2}-s_{list}\left(5\right)\right)+0.5,\ \left(0.5-v_{2}\right)\sin\left(t-\frac{3\pi}{4}+\theta_{2}-s_{list}\left(5\right)\right)+0.5\right)
+71: l_{7}=\left(t-s_{list}\left(6\right)+\left(0.5-v_{2}\right)\cos\left(\pi-\theta_{2}-\frac{3\pi}{4}\right)+0.5,\ t-s_{list}\left(6\right)+\left(0.5-v_{2}\right)\sin\left(\pi-\theta_{2}-\frac{3\pi}{4}\right)+0.5\right)
+72: l_{8}=\left(-t+s_{list}\left(7\right)+1,\ t+1-\frac{w}{\sqrt{2}}-s_{list}\left(7\right)\right)
+73: l_{9}=\left(-t+1-\frac{w}{\sqrt{2}}+s_{list}\left(8\right),\ -t+1+s_{list}\left(8\right)\right)
+74: \left(a_{fix},\ b_{fix}\right)+\left\{t\le s_{list}\left(1\right):\ l_{1},\ t\le s_{list}\left(2\right):\ l_{2},\ t\le s_{list}\left(3\right):\ l_{3},\ t\le s_{list}\left(4\right):\ l_{4},\ t\le s_{list}\left(5\right):\ l_{5},\ t\le s_{list}\left(6\right):\ l_{6},\ t\le s_{list}\left(7\right):\ l_{7},\ t\le s_{list}\left(8\right):\ l_{8},\ t\le s_{list}\left(9\right):\ l_{9}\right\}
+[Double]
+76: [table] (x_{double}, y_{double})
+  0, 1-h
+  1-\frac{w}{2\tan\left(2\theta_{0}\right)}, 1-h
+  1, 1-h-\frac{w}{2}
+  1-\frac{w}{2\tan\left(2\theta_{0}\right)}, 1-h-w
+  0, 1-h-w
+77: \left(a_{double},\ b_{double}\right)+\operatorname{polygon}\left(x_{double},\ y_{double}\right)
+78: h_{1}=w
+79: \alpha=1-h-w-h_{1}
+80: [table] (x_{double2}, y_{double2})
+  \alpha-w, \alpha
+  1-\frac{w}{2\tan\left(2\theta_{0}\right)}, \alpha
+  1, \alpha-\frac{w}{2}
+  1-\frac{w}{2\tan\left(2\theta_{0}\right)}, \alpha-w
+  \alpha-w, \alpha-w
+  0, 0
+  0, \left(-\alpha+w\right)\tan\theta_{0}+\alpha
+81: \left(a_{double},\ b_{double}\right)+\operatorname{polygon}\left(x_{double2},\ y_{double2}\right)
