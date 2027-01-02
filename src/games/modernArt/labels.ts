@@ -10,12 +10,13 @@ export const ARTIST_NAMES: Record<Artist, string> = {
   krypto: 'Krypto',
 }
 
+/** Vuetify の色名は settings.scss で無効にしているため、色の値で指定する */
 export const ARTIST_COLORS: Record<Artist, string> = {
-  liteMetal: 'amber-darken-2',
-  yoko: 'green',
-  christinP: 'red',
-  karlGitter: 'blue',
-  krypto: 'pink',
+  liteMetal: '#FFA000',
+  yoko: '#4CAF50',
+  christinP: '#F44336',
+  karlGitter: '#2196F3',
+  krypto: '#E91E63',
 }
 
 export const KIND_NAMES: Record<AuctionKind, string> = {
