@@ -35,16 +35,18 @@
 <script setup lang="ts">
   import { toTypedSchema } from '@vee-validate/zod'
   import { useField, useForm } from 'vee-validate'
+  import { computed } from 'vue'
   import { z } from 'zod'
   import { USERNAME_MAX } from '@/chat/messages'
+  import { t } from '@/plugins/i18n'
   import { useAppStore } from '@/stores/app'
 
   const store = useAppStore()
 
   const { meta, isSubmitting, handleSubmit } = useForm({
-    validationSchema: toTypedSchema(z.object({
-      username: z.string().trim().min(1, 'Required.').max(USERNAME_MAX, `Username must be at most ${USERNAME_MAX} characters.`),
-    })),
+    validationSchema: computed(() => toTypedSchema(z.object({
+      username: z.string().trim().min(1, t('form.required')).max(USERNAME_MAX, t('form.usernameMax', { max: USERNAME_MAX })),
+    }))),
   })
 
   const username = useField('username')

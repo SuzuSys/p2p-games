@@ -1,3 +1,4 @@
+import type { Reason } from './reasons'
 import { z } from 'zod'
 import { pause } from '@/p2p/commutative'
 import { randomToken, seededShuffle, sha256 } from '@/p2p/crypto'
@@ -103,7 +104,7 @@ export interface LobbyView {
   id: string
   /** broken: 違反があり続行できない */
   status: 'waiting' | 'broken'
-  violation: string | null
+  violation: Reason | null
   /** 選んだ順 */
   players: string[]
   spectators: string[]
@@ -137,7 +138,9 @@ export interface GameView {
   setup: Setup
   /** preparing: 抽選・シャッフル・最初の配札の途中。broken: 違反があり続行できない。canceled: 参加者が中止した */
   status: 'preparing' | 'active' | 'finished' | 'broken' | 'canceled'
-  violation: string | null
+  violation: Reason | null
+  /** 違反と判定された行動をした人の名前 */
+  violator: string | null
   canceledBy: Seat | null
   state: GameState
   /** 進行中の入札で、各席が出したハッシュ */
@@ -185,7 +188,7 @@ function replayLobby (id: string, ordered: readonly Entry[]): LobbyView {
 }
 
 /** ロビーを1手進める。違反ならその理由を返す */
-function stepLobby (view: LobbyView, { author, payload }: Entry): string | null {
+function stepLobby (view: LobbyView, { author, payload }: Entry): Reason | null {
   const parsed = payloadSchema.safeParse(payload)
   if (!parsed.success) {
     return 'unknown action'
@@ -220,7 +223,7 @@ function stepLobby (view: LobbyView, { author, payload }: Entry): string | null 
   return null
 }
 
-function checkStart (lobby: LobbyView, author: string, start: Start): string | null {
+function checkStart (lobby: LobbyView, author: string, start: Start): Reason | null {
   if (!start.players.some(player => player.key === author)) {
     return 'started by someone who is not a player'
   }
@@ -290,6 +293,7 @@ async function play (id: string, ordered: readonly Entry[], first: Entry, start:
     },
     status: 'preparing',
     violation: null,
+    violator: null,
     canceledBy: null,
     state: createGame(players.length),
     commits: players.map(() => null),
@@ -310,7 +314,7 @@ async function play (id: string, ordered: readonly Entry[], first: Entry, start:
     }
 
     const payload = payloadSchema.safeParse(entry.payload)
-    let violation: string | null = null
+    let violation: Reason | null = null
     if (seat === -1) {
       const relevant = !payload.success || (payload.data.type !== 'choose' && payload.data.type !== 'start')
       if (relevant && informed.has(entry.hash)) {
@@ -331,7 +335,8 @@ async function play (id: string, ordered: readonly Entry[], first: Entry, start:
 
     if (violation !== null) {
       view.status = 'broken'
-      view.violation = `${view.players[seat]!.name}: ${violation}`
+      view.violation = violation
+      view.violator = view.players[seat]!.name
       break
     }
     if (view.canceledBy !== null) {
@@ -377,7 +382,7 @@ export function isDealing (view: GameView): boolean {
 }
 
 /** 準備か検証を1つ進める。違反ならその理由を返す */
-async function stepSetup (view: GameView, seat: Seat, payload: SetupStep): Promise<string | null> {
+async function stepSetup (view: GameView, seat: Seat, payload: SetupStep): Promise<Reason | null> {
   const { setup, players } = view
   if (payload.type === 'disclose') {
     if (view.status !== 'finished') {
@@ -462,7 +467,7 @@ async function stepSetup (view: GameView, seat: Seat, payload: SetupStep): Promi
 }
 
 /** 対戦を1手進める。違反ならその理由を返す */
-async function stepMove (view: GameView, seat: Seat, payload: Move): Promise<string | null> {
+async function stepMove (view: GameView, seat: Seat, payload: Move): Promise<Reason | null> {
   if (payload.type === 'cancel') {
     // 最後の行動と行き違いになった中止は、違反ではなく無効にする
     const stale = view.status === 'finished'

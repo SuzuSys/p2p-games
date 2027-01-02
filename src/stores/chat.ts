@@ -2,13 +2,15 @@ import { defineStore } from 'pinia'
 import { computed, shallowRef, watch } from 'vue'
 import { CHAT_ID, type ChatPayload, chatPayloadSchema, readChat } from '@/chat/messages'
 import { GameLog, type LogAlert } from '@/p2p/gameLog'
+import { type MessageKey, t } from '@/plugins/i18n'
+import { CodedError } from '@/utils/codedError'
 import { useAppStore } from './app'
 import { useProfileStore } from './profile'
 
-const ALERT_TEXTS: Record<LogAlert, string> = {
-  deleted: 'Chat messages were deleted by someone. They are being restored from your copy.',
-  invalid: 'Someone wrote invalid data to the chat. It was ignored.',
-  unsaved: 'The chat could not be saved.',
+const ALERT_KEYS: Record<LogAlert, MessageKey> = {
+  deleted: 'alert.chatDeleted',
+  invalid: 'alert.chatInvalid',
+  unsaved: 'alert.chatUnsaved',
 }
 
 /** 同じ警告を続けて出さない時間(ミリ秒) */
@@ -32,7 +34,7 @@ export const useChatStore = defineStore('chat', () => {
     }
     alertedAt.set(alert, now)
     console.warn('Chat tampering detected:', alert)
-    app.snackbars.push({ text: ALERT_TEXTS[alert], color: 'error', timeout: -1 })
+    app.snackbars.push({ text: t(ALERT_KEYS[alert]), color: 'error', timeout: -1 })
   }
 
   watch(() => profiles.session, (session, _, onCleanup) => {
@@ -63,7 +65,7 @@ export const useChatStore = defineStore('chat', () => {
 
   async function append (payload: ChatPayload): Promise<void> {
     if (!connection.value) {
-      throw new Error('Not connected.')
+      throw new CodedError('error.disconnected')
     }
     await connection.value.log.append(CHAT_ID, chatPayloadSchema.parse(payload), async () => {})
   }

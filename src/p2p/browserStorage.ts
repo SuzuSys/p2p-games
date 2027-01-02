@@ -1,4 +1,5 @@
 import type { LogStorage } from './gameLog'
+import { CodedError } from '@/utils/codedError'
 import { generateStoredKey, type Identity, importIdentity } from './crypto'
 
 const PREFIX = 'p2p-games'
@@ -33,7 +34,7 @@ export interface BrowserProfile {
  */
 export async function openProfile (roomId: string): Promise<BrowserProfile> {
   if (!globalThis.isSecureContext) {
-    throw new Error('This page must be opened over HTTPS (or localhost) to play games.')
+    throw new CodedError('error.insecure')
   }
   const slotKey = `${PREFIX}:${roomId}:slot`
   const preferred = Number(sessionStorage.getItem(slotKey) ?? 0)

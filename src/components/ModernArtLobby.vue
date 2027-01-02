@@ -23,7 +23,7 @@
 
       <v-alert
         v-if="store.lobby.rejected && store.lobby.full"
-        text="Someone else took the last seat, so you are not a player. You can spectate."
+        :text="t('lobby.lostSeat')"
         type="warning"
         variant="tonal"
       />
@@ -35,7 +35,7 @@
           </v-btn>
 
           <v-btn :disabled="store.busy" variant="outlined" @click="store.choose('spectator')">Spectate</v-btn>
-          <span v-if="store.lobby.full">The game is full.</span>
+          <span v-if="store.lobby.full">{{ t('error.gameFull') }}</span>
         </template>
 
         <template v-else>
@@ -50,7 +50,7 @@
           </v-btn>
 
           <v-btn :disabled="store.busy" variant="text" @click="store.choose('none')">Cancel game</v-btn>
-          <span>{{ store.startBlocker || (store.lobby.choice === 'spectator' ? 'Waiting for a player to start.' : '') }}</span>
+          <span>{{ store.startBlocker || (store.lobby.choice === 'spectator' ? t('lobby.waitingToStart') : '') }}</span>
         </template>
       </div>
     </v-card-text>
@@ -60,6 +60,7 @@
 <script setup lang="ts">
   import { computed } from 'vue'
   import { MAX_PLAYERS, MIN_PLAYERS } from '@/games/modernArt/session'
+  import { t } from '@/plugins/i18n'
   import { useModernArtStore } from '@/stores/modernArt'
 
   const store = useModernArtStore()

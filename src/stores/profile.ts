@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { type BrowserProfile, openProfile } from '@/p2p/browserStorage'
+import { describeError } from '@/utils/describeError'
 import { type RoomStore, useAppStore } from './app'
 
 export interface Session {
@@ -18,7 +19,8 @@ export const useProfileStore = defineStore('profile', () => {
   const app = useAppStore()
 
   const session = shallowRef<Session>()
-  const error = ref('')
+  const failure = shallowRef<unknown>()
+  const error = computed(() => failure.value === undefined ? '' : describeError(failure.value))
 
   watch(() => app.room, async (room, _, onCleanup) => {
     let active = true
@@ -26,7 +28,7 @@ export const useProfileStore = defineStore('profile', () => {
     onCleanup(() => {
       active = false
       session.value = undefined
-      error.value = ''
+      failure.value = undefined
       profile?.release()
     })
     if (!room) {
@@ -42,7 +44,7 @@ export const useProfileStore = defineStore('profile', () => {
       session.value = { room, profile }
     } catch (error_) {
       if (active) {
-        error.value = error_ instanceof Error ? error_.message : String(error_)
+        failure.value = error_
       }
     }
   }, { immediate: true })

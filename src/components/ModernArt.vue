@@ -1,14 +1,14 @@
 <template>
   <div class="layout" :class="{ 'with-log': showLog }" data-testid="modern-art" :style="{ height: `${height}px` }">
     <div class="main space-y-2">
-      <v-alert v-if="!app.room" text="Join a room on the Home tab to play." type="info" variant="tonal" />
+      <v-alert v-if="!app.room" :text="t('lobby.joinRoom')" type="info" variant="tonal" />
 
-      <v-alert v-if="store.alerts.length > 0" title="The game is paused" type="error" variant="tonal">
+      <v-alert v-if="store.alerts.length > 0" :title="t('alert.paused')" type="error" variant="tonal">
         <ul>
           <li v-for="text in store.alerts" :key="text">{{ text }}</li>
         </ul>
 
-        <p class="mt-2">Talk with the other players before you continue.</p>
+        <p class="mt-2">{{ t('alert.talk') }}</p>
 
         <v-btn class="mt-2" variant="outlined" @click="store.dismissAlerts">OK, continue</v-btn>
       </v-alert>
@@ -28,6 +28,7 @@
 
 <script setup lang="ts">
   import { computed } from 'vue'
+  import { t } from '@/plugins/i18n'
   import { useAppStore } from '@/stores/app'
   import { useModernArtStore } from '@/stores/modernArt'
   import { useProfileStore } from '@/stores/profile'

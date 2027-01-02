@@ -1,3 +1,4 @@
+import type { Reason } from './reasons'
 import { type Artist, ARTISTS, type AuctionKind, CARDS, DEALS, INITIAL_MONEY, RANK_VALUES, ROUND_END_COUNT, ROUNDS } from './cards'
 
 /**
@@ -73,11 +74,15 @@ export type ActionResult
   = | { status: 'applied', state: GameState }
   /** 行き違いで無効になった入札・パス。違反ではないが、state は更新される */
     | { status: 'stale', state: GameState }
-    | { status: 'violation', reason: string }
+    | { status: 'violation', reason: Reason }
 
-class RuleViolation extends Error {}
+class RuleViolation extends Error {
+  constructor (readonly reason: Reason) {
+    super(reason)
+  }
+}
 
-function check (condition: boolean, reason: string): asserts condition {
+function check (condition: boolean, reason: Reason): asserts condition {
   if (!condition) {
     throw new RuleViolation(reason)
   }
@@ -154,7 +159,7 @@ export function applyAction (state: GameState, seat: Seat, action: Action): Acti
     return { status: stale ? 'stale' : 'applied', state: next }
   } catch (error) {
     if (error instanceof RuleViolation) {
-      return { status: 'violation', reason: error.message }
+      return { status: 'violation', reason: error.reason }
     }
     throw error
   }

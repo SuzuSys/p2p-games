@@ -17,7 +17,7 @@
         />
 
         <div v-if="chat.view.incomplete" class="text-medium-emphasis">
-          Some earlier messages have not arrived yet.
+          {{ t('chat.incomplete') }}
         </div>
       </v-container>
 
@@ -28,7 +28,7 @@
             :counter="MESSAGE_MAX"
             density="compact"
             :disabled="!chat.ready"
-            :error-messages="message.errorMessage.value || sendError || profiles.error"
+            :error-messages="message.errorMessage.value || sendErrorText || profiles.error"
             hide-details="auto"
             label="Message"
             variant="outlined"
@@ -54,11 +54,13 @@
 <script setup lang="ts">
   import { toTypedSchema } from '@vee-validate/zod'
   import { useField, useForm } from 'vee-validate'
-  import { ref } from 'vue'
+  import { computed, shallowRef } from 'vue'
   import z from 'zod'
   import { MESSAGE_MAX } from '@/chat/messages'
+  import { t } from '@/plugins/i18n'
   import { useChatStore } from '@/stores/chat'
   import { useProfileStore } from '@/stores/profile'
+  import { describeError } from '@/utils/describeError'
   import OneMessage from './OneMessage.vue'
 
   interface Props {
@@ -69,23 +71,24 @@
   const chat = useChatStore()
   const profiles = useProfileStore()
 
-  const sendError = ref('')
+  const sendError = shallowRef<unknown>()
+  const sendErrorText = computed(() => sendError.value === undefined ? '' : t('error.notSent', { reason: describeError(sendError.value) }))
 
   const { meta, isSubmitting, handleSubmit, resetForm } = useForm({
-    validationSchema: toTypedSchema(z.object({
-      message: z.string().trim().min(1, 'Required.').max(MESSAGE_MAX, `Messages must be at most ${MESSAGE_MAX} characters.`),
-    })),
+    validationSchema: computed(() => toTypedSchema(z.object({
+      message: z.string().trim().min(1, t('form.required')).max(MESSAGE_MAX, t('form.messageMax', { max: MESSAGE_MAX })),
+    }))),
   })
 
   const message = useField('message')
 
   const submit = handleSubmit(async values => {
-    sendError.value = ''
+    sendError.value = undefined
     try {
       await chat.send(values.message)
     } catch (error) {
       // 入力は残し、もう一度送れるようにする
-      sendError.value = `Not sent. ${error instanceof Error ? error.message : String(error)}`
+      sendError.value = error
       return
     }
     resetForm()

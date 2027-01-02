@@ -8,6 +8,7 @@ import { WebrtcProvider } from 'y-webrtc'
 import { Doc } from 'yjs'
 import { z } from 'zod'
 import { installChunking } from '@/p2p/chunking'
+import { t } from '@/plugins/i18n'
 
 // 接続を作る前に、大きなログを送れるようにする
 installChunking(Peer)
@@ -66,7 +67,7 @@ export const useAppStore = defineStore('app', () => {
     })
 
     provider.on('synced', _ => snackbars.value.push({
-      text: 'Synced!',
+      text: t('notice.synced'),
       color: 'success',
     }))
 

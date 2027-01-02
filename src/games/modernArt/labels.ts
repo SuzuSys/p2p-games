@@ -1,5 +1,6 @@
 import type { Artist, AuctionKind } from './cards'
 import type { HistoryItem } from './session'
+import { t } from '@/plugins/i18n'
 import { CARDS } from './cards'
 
 export const ARTIST_NAMES: Record<Artist, string> = {
@@ -19,59 +20,56 @@ export const ARTIST_COLORS: Record<Artist, string> = {
   krypto: '#AB47BC',
 }
 
-export const KIND_NAMES: Record<AuctionKind, string> = {
-  open: 'Open',
-  onceAround: 'Once around',
-  sealed: 'Sealed',
-  fixedPrice: 'Fixed price',
-  double: 'Double',
+export function kindName (kind: AuctionKind): string {
+  return t(`kind.${kind}`)
 }
 
 function cardName (card: number): string {
   const { artist, kind } = CARDS[card]!
-  return `${ARTIST_NAMES[artist]} (${KIND_NAMES[kind]})`
+  return t('log.card', { artist: ARTIST_NAMES[artist], kind: kindName(kind) })
 }
 
+/** 行動した人の名前に続ける文 */
 export function describeHistory ({ payload, stale }: HistoryItem): string {
   const text = describePayload(payload)
-  return stale ? `${text} (too late)` : text
+  return stale ? t('log.late', { text }) : text
 }
 
 function describePayload (payload: HistoryItem['payload']): string {
   switch (payload.type) {
     case 'cancel': {
-      return 'canceled the game'
+      return t('log.cancel')
     }
     case 'commit': {
-      return 'placed a sealed bid'
+      return t('log.commit')
     }
     case 'reveal': {
-      return `revealed ${payload.amount}`
+      return t('log.reveal', { amount: payload.amount })
     }
     case 'action': {
       const { action } = payload
       switch (action.type) {
         case 'play': {
-          return `played ${cardName(action.card)}`
+          return t('log.play', { card: cardName(action.card) })
         }
         case 'addSecond': {
-          return `added ${cardName(action.card)}`
+          return t('log.addSecond', { card: cardName(action.card) })
         }
         case 'declineSecond': {
-          return 'did not add a second card'
+          return t('log.declineSecond')
         }
         case 'openBid':
         case 'bid': {
-          return `bid ${action.amount}`
+          return t('log.bid', { amount: action.amount })
         }
         case 'setPrice': {
-          return `set the price to ${action.price}`
+          return t('log.setPrice', { price: action.price })
         }
         case 'buy': {
-          return 'bought it'
+          return t('log.buy')
         }
         default: {
-          return 'passed'
+          return t('log.pass')
         }
       }
     }

@@ -1,5 +1,6 @@
 import type { Identity } from './crypto'
 import type { Array as YArray, YArrayEvent } from 'yjs'
+import { CodedError } from '@/utils/codedError'
 import { type Entry, nextLinks, openEntry, sealEntry, sortEntries } from './entry'
 
 export type LogAlert
@@ -77,7 +78,7 @@ export class GameLog {
       const entry = await sealEntry(this.identity, { game, ...links, payload })
       await validate([...entries, entry])
       if (this.closed) {
-        throw new Error('Disconnected.')
+        throw new CodedError('error.disconnected')
       }
       this.add(entry)
       // 共有した行動を忘れて復帰すると、同じ直前の行動から分岐してしまうため、先に保存する

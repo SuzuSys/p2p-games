@@ -362,7 +362,7 @@ describe('違反', () => {
     await settle(id, DONE.deal + 1)
     const result = await viewOf(peers[1]!, id)
     expect(result.status).toBe('broken')
-    expect(result.violation).toBe(`${result.players[0]!.name}: card does not match the deck`)
+    expect(result).toMatchObject({ violation: 'card does not match the deck', violator: result.players[0]!.name })
   })
 
   it('人によって違う行動を見せると、分岐として検知する', async () => {
