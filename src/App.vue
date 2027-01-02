@@ -4,6 +4,11 @@
       <v-app-bar-title>P2P Games</v-app-bar-title>
 
       <template #append>
+        <span v-if="store.username" class="flex gap-1 items-center" data-testid="username">
+          <v-icon icon="mdi-account" size="small" />
+          {{ store.username }}
+        </span>
+
         <v-btn
           class="m-2"
           icon="mdi-theme-light-dark"

@@ -42,7 +42,7 @@ const awarenessStatusSchema = z.map(
 export const tabs = {
   home: 'Home',
   chat: 'Chat',
-  game: 'Game',
+  game: 'Modern Art',
 } as const
 
 export const useAppStore = defineStore('app', () => {

@@ -142,9 +142,9 @@ export const useModernArtStore = defineStore('modernArt', () => {
     return (view.state.hands[mySeat.value] ?? []).map(slot => ({ slot, card: cards?.get(slot)?.card }))
   })
 
-  const canAct = computed(() =>
-    !busy.value
-    && alerts.value.length === 0
+  /** 自分の操作を待っている */
+  const myTurn = computed(() =>
+    alerts.value.length === 0
     && missing.value.length === 0
     && !!current.value
     // 入札額の公開は自動で行うので、操作を待たない
@@ -152,6 +152,8 @@ export const useModernArtStore = defineStore('modernArt', () => {
     && current.value.status === 'active'
     && hand.value.every(({ card }) => card !== undefined)
     && waitingSeats(current.value).includes(mySeat.value))
+
+  const canAct = computed(() => !busy.value && myTurn.value)
 
   function raise (text: string): void {
     if (alerts.value.includes(text)) {
@@ -475,7 +477,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
   }
 
   return {
-    connection, active, current, lobby, mySeat, missing, alerts, error, busy, canAct, canPlay, canStart, startBlocker, hand, verified,
+    connection, active, current, lobby, mySeat, missing, alerts, error, busy, myTurn, canAct, canPlay, canStart, startBlocker, hand, verified,
     choose, startGame, cancelGame, act, playCard, commitBid, dismissAlerts, closeEnded,
   }
 })
