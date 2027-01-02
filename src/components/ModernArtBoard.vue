@@ -1,10 +1,12 @@
 <template>
   <div class="space-y-1 sm:space-y-2">
-    <div class="flex gap-2 items-center">
+    <div class="flex gap-2 items-center px-2 rounded" :class="{ 'bg-primary': store.myTurn }" data-testid="header">
       <h1 class="text-lg">
         <template v-if="view.status === 'preparing'">Preparing</template>
         <template v-else>Round {{ state.round }} / {{ ROUNDS }}</template>
       </h1>
+
+      <span v-if="store.myTurn" class="font-bold">Your turn</span>
 
       <v-chip v-if="store.mySeat === -1" prepend-icon="mdi-eye" size="small" variant="tonal">Spectating</v-chip>
       <v-spacer />
@@ -56,27 +58,34 @@
     </div>
 
     <div v-if="started" class="gap-x-6 gap-y-2 grid sm:grid-cols-2">
-      <v-table class="table" density="compact">
+      <v-table class="players table" density="compact">
         <thead>
           <tr>
-            <th class="pl-6">Player</th>
+            <th>Player</th>
             <th>Bought this round</th>
           </tr>
         </thead>
 
         <tbody>
           <tr v-for="(player, seat) in view.players" :key="player.key">
-            <td class="whitespace-nowrap">
-              <!-- 手番が変わっても名前が動かないよう、砂時計の場所を空けておく -->
-              <span class="hourglass">
-                <v-icon v-if="waiting.includes(seat)" aria-label="Waiting" icon="mdi-timer-sand" size="16" />
-              </span>
+            <td>
+              <div class="flex gap-1 items-center">
+                <!-- 手番が変わっても名前が動かないよう、砂時計の場所を空けておく -->
+                <span class="flex-none hourglass">
+                  <v-icon v-if="waiting.includes(seat)" aria-label="Waiting" icon="mdi-timer-sand" size="16" />
+                </span>
 
-              {{ player.name }} ({{ state.hands[seat]!.length }})
+                <span class="truncate" :title="player.name">{{ player.name }}</span>
+
+                <span class="flex flex-none gap-1 items-center ml-1" title="Cards in hand">
+                  <v-icon aria-label="Cards in hand:" icon="mdi-cards" size="16" />
+                  {{ state.hands[seat]!.length }}
+                </span>
+              </div>
             </td>
 
             <td>
-              <div class="flex flex-wrap gap-1">
+              <div class="flex flex-wrap gap-1 py-1">
                 <v-chip
                   v-for="{ artist, count } in bought[seat]"
                   :key="artist"
@@ -85,7 +94,7 @@
                   variant="tonal"
                 >
                   <template #prepend>
-                    <v-avatar :color="ARTIST_COLORS[artist]" start>{{ count }}</v-avatar>
+                    <v-avatar :color="ARTIST_COLORS[artist]" start style="color: #000">{{ count }}</v-avatar>
                   </template>
 
                   {{ ARTIST_NAMES[artist] }}
@@ -393,8 +402,16 @@
   padding: 0 6px;
 }
 
+.players :deep(table) {
+  table-layout: fixed;
+}
+
+/* 長い名前は、この幅に収まるように省略される */
+.players th:first-child {
+  width: 148px;
+}
+
 .hourglass {
-  display: inline-block;
   width: 16px;
 }
 
@@ -421,6 +438,12 @@
 
   .action {
     min-height: 128px;
+  }
+}
+
+@media (min-width: 1145px) {
+  .players th:first-child {
+    width: 200px;
   }
 }
 

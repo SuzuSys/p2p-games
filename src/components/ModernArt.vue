@@ -50,13 +50,17 @@
   padding: 8px 12px;
 }
 
-/* ログが下にあることが分かるよう、見出しの分だけ画面の下端に残す */
+/* ログが下にあることが分かるよう、枠の上端と見出しを画面の下端に残す */
 .with-log .main {
-  min-height: calc(100% - 24px);
+  min-height: calc(100% - 52px);
 }
 
 .log {
   height: 80%;
+  margin-top: 20px;
+  padding: 4px 12px;
+  border: 1px solid rgba(var(--v-border-color), 0.4);
+  border-radius: 8px;
 }
 
 @media (min-width: 840px) {
@@ -81,8 +85,7 @@
 
   .log {
     height: 100%;
-    padding-left: 16px;
-    border-left: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+    margin-top: 0;
   }
 }
 </style>
