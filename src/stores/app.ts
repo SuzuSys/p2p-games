@@ -44,6 +44,7 @@ export const tabs = {
   home: 'Home',
   chat: 'Chat',
   game: 'Modern Art',
+  rule: 'Rule',
 } as const
 
 export const useAppStore = defineStore('app', () => {

@@ -18,6 +18,10 @@
     <v-tabs-window-item :value="tabs.game">
       <modern-art :height="vMainHeight" />
     </v-tabs-window-item>
+
+    <v-tabs-window-item :value="tabs.rule">
+      <rule-book :height="vMainHeight" />
+    </v-tabs-window-item>
   </v-tabs-window>
 
 </template>
@@ -29,6 +33,7 @@
   import FormUsername from '@/components/FormUsername.vue'
   import JoinedUser from '@/components/JoinedUser.vue'
   import ModernArt from '@/components/ModernArt.vue'
+  import RuleBook from '@/components/RuleBook.vue'
   import { tabs, useAppStore } from '@/stores/app'
   import { useChatStore } from '@/stores/chat'
   import { useModernArtStore } from '@/stores/modernArt'

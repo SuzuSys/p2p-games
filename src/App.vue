@@ -27,6 +27,7 @@
         <v-tabs
           v-model="store.tab"
           align-tabs="title"
+          class="tabs"
         >
           <v-tab v-for="tab in tabs" :key="tab" :value="tab">{{ tab }}</v-tab>
         </v-tabs>
@@ -55,4 +56,11 @@
 <style lang="sass">
 html
   overflow: hidden !important
+
+// 狭い画面でも、すべてのタブが見えるようにする
+@media (max-width: 599px)
+  .tabs .v-tab.v-tab
+    min-width: 0
+    margin-inline-start: 0
+    padding: 0 14px
 </style>

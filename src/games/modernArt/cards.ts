@@ -27,6 +27,11 @@ export const CARDS: readonly Card[] = ARTISTS.flatMap(artist =>
   ),
 )
 
+/** ある画家の枚数。kind を指定すると、その競り方式だけを数える */
+export function countCards (artist: Artist, kind?: AuctionKind): number {
+  return CARDS.filter(card => card.artist === artist && (kind === undefined || card.kind === kind)).length
+}
+
 /** プレイ人数ごとの、各ラウンド開始時に1人へ配る枚数 */
 export const DEALS: Record<number, readonly number[]> = {
   3: [10, 6, 6, 0],

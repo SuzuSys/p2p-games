@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { type Artist, ARTISTS, AUCTION_KINDS, CARDS, DEALS } from '../cards'
-import { type Action, applyAction, createGame, currentOpenBid, type GameState, type Seat } from '../engine'
+import { type Artist, ARTISTS, AUCTION_KINDS, CARDS, countCards, DEALS } from '../cards'
+import { type Action, applyAction, createGame, currentOpenBid, type GameState, priceExample, type Seat } from '../engine'
 import { find, none, play, run, type Step } from './helpers'
 
 function reasonOf (state: GameState, seat: Seat, action: Action): string | undefined {
@@ -26,6 +26,16 @@ describe('カードと配札', () => {
   it('対応していない人数は拒否する', () => {
     expect(() => createGame(2)).toThrow(RangeError)
     expect(() => createGame(6)).toThrow(RangeError)
+  })
+})
+
+describe('枚数の表', () => {
+  it('画家ごとの枚数が、方式ごとの合計と一致する', () => {
+    expect(ARTISTS.map(artist => countCards(artist))).toEqual([12, 13, 14, 15, 16])
+    for (const artist of ARTISTS) {
+      expect(AUCTION_KINDS.reduce((sum, kind) => sum + countCards(artist, kind), 0)).toBe(countCards(artist))
+    }
+    expect(AUCTION_KINDS.map(kind => ARTISTS.reduce((sum, artist) => sum + countCards(artist, kind), 0))).toEqual([15, 14, 14, 15, 12])
   })
 })
 
@@ -244,6 +254,17 @@ describe('ラウンド終了と換金', () => {
       0, 'krypto', 'open',
     )
     expect(state.money).toEqual([140, 100, 130])
+  })
+
+  it('ルール説明の計算例が、実際の換金と一致する', () => {
+    const example = priceExample([1, 4, 2])
+    expect(example.map(item => item.price)).toEqual([30, 0, 50])
+    expect(example.at(-1)!.formula).toBe('30 + 0 + 20 = ')
+
+    const none = { liteMetal: 0, yoko: 0, christinP: 0, karlGitter: 0, krypto: 0 }
+    const past = example.slice(0, 2).map(item => ({ ...none, yoko: item.value }))
+    const state = play(prepare({ krypto: 4, yoko: 3 }, [[1, 'yoko']], { round: 3, values: past }), 0, 'krypto', 'open')
+    expect(state.money[1]).toBe(100 + example.at(-1)!.price)
   })
 
   it('全員の手札がなくなったら終了し、最多の所持金の人全員が勝者になる', () => {

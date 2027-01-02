@@ -413,6 +413,22 @@ function deal (state: GameState): void {
   }
 }
 
+/** 絵1枚の値段。values は、その画家の第1ラウンドから今回までの評価額 */
+export function priceOf (values: readonly number[]): number {
+  // 今回ランク外の画家は、過去の評価があっても 0 になる
+  return values.at(-1) ? values.reduce((sum, value) => sum + value, 0) : 0
+}
+
+/** ルール説明のための計算例。ranks は、ある画家のラウンドごとの順位 */
+export function priceExample (ranks: readonly number[]) {
+  const values = ranks.map(rank => RANK_VALUES[rank - 1] ?? 0)
+  return ranks.map((rank, i) => {
+    const past = values.slice(0, i + 1)
+    const price = priceOf(past)
+    return { rank, value: values[i]!, price, formula: price > 0 && i > 0 ? `${past.join(' + ')} = ` : '' }
+  })
+}
+
 /** last は最後にカードを出した人。次のラウンドはその左隣から始まる */
 function endRound (state: GameState, last: Seat): void {
   const values = emptyCounts()
@@ -426,14 +442,9 @@ function endRound (state: GameState, last: Seat): void {
   }
   state.values.push(values)
 
-  // 今回ランク外の画家は、過去の評価があっても 0 になる
-  const prices = emptyCounts()
-  for (const artist of ranking) {
-    prices[artist] = state.values.reduce((sum, value) => sum + value[artist], 0)
-  }
   for (const [seat, cards] of state.collections.entries()) {
     for (const card of cards) {
-      state.money[seat]! += prices[CARDS[card]!.artist]
+      state.money[seat]! += priceOf(state.values.map(value => value[CARDS[card]!.artist]))
     }
   }
 
