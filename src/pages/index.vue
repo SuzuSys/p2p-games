@@ -16,9 +16,7 @@
     </v-tabs-window-item>
 
     <v-tabs-window-item :value="tabs.game">
-      <v-container class="overflow-y-auto ma-0" :fluid="true" :height="vMainHeight">
-        <modern-art />
-      </v-container>
+      <modern-art :height="vMainHeight" />
     </v-tabs-window-item>
   </v-tabs-window>
 

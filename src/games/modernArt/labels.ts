@@ -16,7 +16,7 @@ export const ARTIST_COLORS: Record<Artist, string> = {
   yoko: '#4CAF50',
   christinP: '#F44336',
   karlGitter: '#2196F3',
-  krypto: '#E91E63',
+  krypto: '#AB47BC',
 }
 
 export const KIND_NAMES: Record<AuctionKind, string> = {

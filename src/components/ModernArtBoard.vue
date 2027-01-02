@@ -1,191 +1,202 @@
 <template>
-  <v-card rounded="lg" variant="outlined">
-    <v-card-item>
-      <v-card-title>
-        Modern Art<template v-if="view.status !== 'preparing'">: round {{ state.round }} / {{ ROUNDS }}</template>
-        <v-chip v-if="store.mySeat === -1" prepend-icon="mdi-eye" size="small" variant="tonal">Spectating</v-chip>
-      </v-card-title>
+  <div class="space-y-1 sm:space-y-2">
+    <div class="flex gap-2 items-center">
+      <h1 class="text-lg">
+        <template v-if="view.status === 'preparing'">Preparing</template>
+        <template v-else>Round {{ state.round }} / {{ ROUNDS }}</template>
+      </h1>
 
-      <template #append>
-        <cancel-game v-if="!over && store.mySeat !== -1" :id="view.id" />
-        <v-btn v-if="over" size="small" variant="text" @click="store.closeEnded">Close</v-btn>
-      </template>
-    </v-card-item>
+      <v-chip v-if="store.mySeat === -1" prepend-icon="mdi-eye" size="small" variant="tonal">Spectating</v-chip>
+      <v-spacer />
+      <cancel-game v-if="!over && store.mySeat !== -1" :id="view.id" />
+      <v-btn v-if="over" size="small" variant="text" @click="store.closeEnded">Close</v-btn>
+    </div>
 
-    <v-card-text class="space-y-4">
-      <v-alert
-        v-if="store.missing.length > 0"
-        :text="`Waiting for ${store.missing.map(player => player.name).join(', ')} to reconnect.`"
-        type="warning"
-        variant="tonal"
-      />
+    <v-alert
+      v-if="store.missing.length > 0"
+      density="compact"
+      :text="`Waiting for ${store.missing.map(player => player.name).join(', ')} to reconnect.`"
+      type="warning"
+      variant="tonal"
+    />
 
-      <v-alert
-        v-if="view.status === 'broken'"
-        :text="`This game cannot continue. ${view.violation}`"
-        type="error"
-        variant="tonal"
-      />
+    <v-alert
+      v-if="view.status === 'broken'"
+      density="compact"
+      :text="`This game cannot continue. ${view.violation}`"
+      type="error"
+      variant="tonal"
+    />
 
-      <v-alert
-        v-if="view.canceledBy !== null"
-        :text="`Canceled by ${nameOf(view.canceledBy)}`"
-        type="warning"
-        variant="tonal"
-      />
+    <v-alert
+      v-if="view.canceledBy !== null"
+      density="compact"
+      :text="`Canceled by ${nameOf(view.canceledBy)}`"
+      type="warning"
+      variant="tonal"
+    />
 
-      <v-alert
-        v-if="phase.type === 'finished'"
-        :text="`Winner: ${phase.winners.map(seat => nameOf(seat)).join(', ')}`"
-        type="success"
-        variant="tonal"
-      />
+    <v-alert
+      v-if="phase.type === 'finished'"
+      density="compact"
+      :text="finalMoney"
+      :title="`Winner: ${phase.winners.map(seat => nameOf(seat)).join(', ')}`"
+      type="success"
+      variant="tonal"
+    />
 
-      <div v-if="verification" class="flex gap-2 items-center" data-testid="verification">
-        <v-icon :color="verification.color" :icon="verification.icon" />
-        <span>{{ verification.text }}</span>
-      </div>
+    <div v-if="verification" class="flex gap-2 items-center" data-testid="verification">
+      <v-icon :color="verification.color" :icon="verification.icon" />
+      <span>{{ verification.text }}</span>
+    </div>
 
-      <div v-if="view.status === 'preparing'" class="space-y-2" data-testid="preparing">
-        <v-progress-linear color="primary" :model-value="preparation.percent" />
-        <div>{{ preparation.text }}</div>
-      </div>
+    <div v-if="view.status === 'preparing'" class="space-y-2" data-testid="preparing">
+      <v-progress-linear color="primary" :model-value="preparation.percent" />
+      <div>{{ preparation.text }}</div>
+    </div>
 
-      <v-table v-if="started" density="compact">
+    <div v-if="started" class="gap-x-6 gap-y-2 grid sm:grid-cols-2">
+      <v-table class="table" density="compact">
         <thead>
           <tr>
-            <th>Player</th>
-            <th>Money</th>
-            <th>Hand</th>
+            <th class="pl-6">Player</th>
             <th>Bought this round</th>
           </tr>
         </thead>
 
         <tbody>
           <tr v-for="(player, seat) in view.players" :key="player.key">
-            <td>
-              <v-icon v-if="waiting.includes(seat)" icon="mdi-timer-sand" size="small" />
-              {{ player.name }}<template v-if="seat === store.mySeat"> (you)</template>
+            <td class="whitespace-nowrap">
+              <!-- 手番が変わっても名前が動かないよう、砂時計の場所を空けておく -->
+              <span class="hourglass">
+                <v-icon v-if="waiting.includes(seat)" aria-label="Waiting" icon="mdi-timer-sand" size="16" />
+              </span>
+
+              {{ player.name }} ({{ state.hands[seat]!.length }})
             </td>
 
-            <td>{{ seat === store.mySeat || view.status === 'finished' ? state.money[seat] : '?' }}</td>
-            <td>{{ state.hands[seat]!.length }}</td>
-
             <td>
-              <v-chip
-                v-for="card in state.collections[seat]"
-                :key="card"
-                class="mr-1"
-                :color="ARTIST_COLORS[CARDS[card]!.artist]"
-                size="small"
-                variant="tonal"
-              >
-                {{ ARTIST_NAMES[CARDS[card]!.artist] }}
-              </v-chip>
+              <div class="flex flex-wrap gap-1">
+                <v-chip
+                  v-for="{ artist, count } in bought[seat]"
+                  :key="artist"
+                  :color="ARTIST_COLORS[artist]"
+                  size="small"
+                  variant="tonal"
+                >
+                  <template #prepend>
+                    <v-avatar :color="ARTIST_COLORS[artist]" start>{{ count }}</v-avatar>
+                  </template>
+
+                  {{ ARTIST_NAMES[artist] }}
+                </v-chip>
+              </div>
             </td>
           </tr>
         </tbody>
       </v-table>
 
-      <v-table v-if="started" density="compact">
+      <v-table class="table" density="compact">
         <thead>
           <tr>
             <th>Artist</th>
-            <th>Played</th>
             <th v-for="round in ROUNDS" :key="round">R{{ round }}</th>
           </tr>
         </thead>
 
         <tbody>
           <tr v-for="artist in ARTISTS" :key="artist">
-            <td>{{ ARTIST_NAMES[artist] }}</td>
-            <td>{{ state.played[artist] }} / {{ ROUND_END_COUNT }}</td>
+            <td class="whitespace-nowrap">{{ ARTIST_NAMES[artist] }}</td>
             <td v-for="round in ROUNDS" :key="round">{{ state.values[round - 1]?.[artist] ?? '' }}</td>
           </tr>
         </tbody>
       </v-table>
+    </div>
 
-      <div v-if="view.status === 'active'" class="space-y-2" data-testid="action">
-        <div v-if="lot.length > 0" class="flex flex-wrap gap-2 items-center">
-          <span>On sale:</span>
-          <art-card v-for="card in lot" :key="card" :card="card" />
-        </div>
+    <div v-if="view.status === 'active'" class="action space-y-1 sm:space-y-2" data-testid="action">
+      <div v-if="lot.length > 0" class="flex flex-wrap gap-2 items-center">
+        <span>On sale:</span>
+        <art-card v-for="card in lot" :key="card" :card="card" />
+      </div>
 
-        <div>{{ message }}</div>
+      <div class="text-sm sm:text-base">{{ message }}</div>
 
-        <div v-if="store.canAct" class="flex flex-wrap gap-2 items-center">
-          <template v-if="needsAmount">
-            <v-text-field
-              v-model.number="amount"
-              density="compact"
-              hide-details
-              :label="phase.type === 'fixedPrice' ? 'Price' : 'Bid'"
-              :max="money"
-              max-width="140"
-              :min="minimum"
-              type="number"
-              variant="outlined"
-            />
-
-            <v-btn color="primary" :disabled="!validAmount" variant="outlined" @click="submitAmount">
-              {{ phase.type === 'fixedPrice' ? 'Set price' : 'Bid' }}
-            </v-btn>
-          </template>
-
-          <v-btn
-            v-if="phase.type === 'fixedPrice' && phase.price !== null"
-            color="primary"
-            :disabled="phase.price > money"
+      <div v-if="store.canAct" class="flex flex-wrap gap-2 items-center">
+        <template v-if="needsAmount">
+          <v-text-field
+            v-model.number="amount"
+            density="compact"
+            hide-details
+            :label="phase.type === 'fixedPrice' ? 'Price' : 'Bid'"
+            :max="money"
+            max-width="140"
+            :min="minimum"
+            type="number"
             variant="outlined"
-            @click="store.act({ type: 'buy' })"
+          />
+
+          <v-btn color="primary" :disabled="!validAmount" variant="outlined" @click="submitAmount">
+            {{ phase.type === 'fixedPrice' ? 'Set price' : 'Bid' }}
+          </v-btn>
+        </template>
+
+        <v-btn
+          v-if="phase.type === 'fixedPrice' && phase.price !== null"
+          color="primary"
+          :disabled="phase.price > money"
+          variant="outlined"
+          @click="store.act({ type: 'buy' })"
+        >
+          Buy for {{ phase.price }}
+        </v-btn>
+
+        <v-btn v-if="canPass" variant="outlined" @click="pass">
+          {{ phase.type === 'addSecond' ? 'Do not add' : 'Pass' }}
+        </v-btn>
+      </div>
+    </div>
+
+    <div v-if="started && !over && store.mySeat !== -1" class="space-y-1 sm:space-y-2">
+      <div class="flex items-center justify-between">
+        <span>Your hand</span>
+
+        <span class="flex gap-2 items-center">
+          Cash
+          <span class="border border-current px-2 rounded font-bold text-lg" data-testid="cash">{{ money }}</span>
+        </span>
+      </div>
+
+      <div class="flex flex-wrap gap-1 sm:gap-2" data-testid="hand">
+        <template v-for="{ slot, card } in hand" :key="slot">
+          <v-btn
+            v-if="card !== undefined"
+            class="card text-none"
+            :disabled="!playable(card)"
+            variant="text"
+            @click="playCard(slot)"
           >
-            Buy for {{ phase.price }}
+            <art-card :card="card" />
           </v-btn>
 
-          <v-btn v-if="canPass" variant="outlined" @click="pass">
-            {{ phase.type === 'addSecond' ? 'Do not add' : 'Pass' }}
-          </v-btn>
-        </div>
+          <v-chip v-else label prepend-icon="mdi-lock" variant="outlined">Opening</v-chip>
+        </template>
       </div>
+    </div>
 
-      <div v-if="hand.length > 0">
-        <div class="mb-2">Your hand ({{ money }} in cash)</div>
-
-        <div class="flex flex-wrap gap-2" data-testid="hand">
-          <template v-for="{ slot, card } in hand" :key="slot">
-            <v-btn
-              v-if="card !== undefined"
-              class="px-1 text-none"
-              :disabled="!playable(card)"
-              variant="text"
-              @click="playCard(slot)"
-            >
-              <art-card :card="card" />
-            </v-btn>
-
-            <v-chip v-else label prepend-icon="mdi-lock" variant="outlined">Opening</v-chip>
-          </template>
-        </div>
-      </div>
-
-      <div class="text-caption">
-        <div v-for="(item, i) in recent" :key="i">{{ nameOf(item.seat) }} {{ describeHistory(item) }}</div>
-      </div>
-    </v-card-text>
-  </v-card>
+    <!-- 終わったら、手札の代わりに次のゲームの準備を表示する -->
+    <slot v-if="over" />
+  </div>
 </template>
 
 <script setup lang="ts">
   import { computed, ref, watch } from 'vue'
-  import { ARTISTS, CARDS, ROUND_END_COUNT, ROUNDS } from '@/games/modernArt/cards'
+  import { ARTISTS, CARDS, ROUNDS } from '@/games/modernArt/cards'
   import { currentOpenBid } from '@/games/modernArt/engine'
-  import { ARTIST_COLORS, ARTIST_NAMES, describeHistory } from '@/games/modernArt/labels'
+  import { ARTIST_COLORS, ARTIST_NAMES } from '@/games/modernArt/labels'
   import { type GameView, isDealing, isOver, waitingSeats } from '@/games/modernArt/session'
   import { useModernArtStore } from '@/stores/modernArt'
   import ArtCard from './ArtCard.vue'
   import CancelGame from './CancelGame.vue'
-
-  const RECENT = 8
 
   const { view } = defineProps<{ view: GameView }>()
 
@@ -195,7 +206,15 @@
   const phase = computed(() => view.state.phase)
   const waiting = computed(() => waitingSeats(view))
   const money = computed(() => state.value.money[store.mySeat] ?? 0)
-  const recent = computed(() => view.history.slice(-RECENT).toReversed())
+  /** このラウンドで獲得した枚数。席ごと、画家ごと */
+  const bought = computed(() => state.value.collections.map(cards => ARTISTS
+    .map(artist => ({ artist, count: cards.filter(card => CARDS[card]!.artist === artist).length }))
+    .filter(({ count }) => count > 0)))
+  const finalMoney = computed(() => view.players
+    .map(({ name }, seat) => ({ name, money: state.value.money[seat]! }))
+    .toSorted((a, b) => b.money - a.money)
+    .map(({ name, money }) => `${name} ${money}`)
+    .join(', '))
   const hand = computed(() => store.hand.toSorted((a, b) => (a.card ?? Infinity) - (b.card ?? Infinity)))
 
   const over = computed(() => isOver(view))
@@ -362,3 +381,53 @@
     await store.playCard(phase.value.type === 'addSecond' ? 'addSecond' : 'play', slot)
   }
 </script>
+
+<style scoped>
+.table {
+  --v-table-header-height: 24px;
+  --v-table-row-height: 24px;
+  background: transparent;
+}
+
+.table :deep(:is(th, td)) {
+  padding: 0 6px;
+}
+
+.hourglass {
+  display: inline-block;
+  width: 16px;
+}
+
+/* 手番が変わっても手札の位置が動かないよう、操作欄の高さを確保する */
+.action {
+  min-height: 120px;
+}
+
+.card {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+}
+
+/* 手番でないときも、入札の判断のために手札を読めるようにする */
+.card:disabled {
+  opacity: 0.75;
+}
+
+@media (min-width: 600px) {
+  .table {
+    --v-table-row-height: 28px;
+  }
+
+  .action {
+    min-height: 128px;
+  }
+}
+
+@media (min-width: 840px) {
+  .table {
+    --v-table-header-height: 32px;
+    --v-table-row-height: 32px;
+  }
+}
+</style>
