@@ -1,10 +1,10 @@
 <template>
   <span
-    :aria-label="KIND_NAMES[kind]"
+    :aria-label="kindName(kind)"
     class="auction-icon"
     role="img"
     :style="{ maskImage: `url(&quot;${ICONS[kind]}&quot;)` }"
-    :title="KIND_NAMES[kind]"
+    :title="kindName(kind)"
   />
 </template>
 
@@ -15,7 +15,7 @@
   import onceAround from '@/assets/auction/onceAround.svg'
   import open from '@/assets/auction/open.svg'
   import sealed from '@/assets/auction/sealed.svg'
-  import { KIND_NAMES } from '@/games/modernArt/labels'
+  import { kindName } from '@/games/modernArt/labels'
 
   const ICONS: Record<AuctionKind, string> = { open, onceAround, sealed, fixedPrice, double }
 

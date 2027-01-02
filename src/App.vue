@@ -10,6 +10,13 @@
         </span>
 
         <v-btn
+          aria-label="English / 日本語"
+          icon="mdi-translate"
+          title="English / 日本語"
+          @click="setLocale(currentLocale() === 'ja' ? 'en' : 'ja')"
+        />
+
+        <v-btn
           class="m-2"
           icon="mdi-theme-light-dark"
           @click="$vuetify.theme.cycle()"
@@ -34,9 +41,15 @@
 </template>
 
 <script lang="ts" setup>
+  import { watchEffect } from 'vue'
+  import { currentLocale, setLocale } from '@/plugins/i18n'
   import { tabs, useAppStore } from '@/stores/app'
 
   const store = useAppStore()
+
+  watchEffect(() => {
+    document.documentElement.lang = currentLocale()
+  })
 </script>
 
 <style lang="sass">

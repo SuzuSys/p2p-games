@@ -9,13 +9,29 @@ import {
 } from '@/games/modernArt/session'
 import { randomToken } from '@/p2p/crypto'
 import { GameLog, type LogAlert } from '@/p2p/gameLog'
+import { describeViolation, listNames, type MessageKey, t } from '@/plugins/i18n'
+import { CodedError } from '@/utils/codedError'
+import { describeError } from '@/utils/describeError'
 import { useAppStore } from './app'
 import { useProfileStore } from './profile'
 
-const ALERT_TEXTS: Record<LogAlert, string> = {
-  deleted: 'Game records were deleted by someone. They are being restored from your copy.',
-  invalid: 'Someone wrote invalid data to the game records. It was ignored.',
-  unsaved: 'The game could not be saved in this browser. You may not be able to rejoin after a reload.',
+const ALERT_KEYS: Record<LogAlert, MessageKey> = {
+  deleted: 'alert.gameDeleted',
+  invalid: 'alert.gameInvalid',
+  unsaved: 'alert.gameUnsaved',
+}
+
+/** ルール違反になるため、共有する前に取り消した行動 */
+class RejectedMove extends Error {
+  constructor (readonly view: RoomView) {
+    super(view.violation ?? '')
+  }
+}
+
+function violationOf (view: RoomView): string {
+  return view.violation === null
+    ? t('error.notAllowed')
+    : describeViolation(view.violation, view.stage === 'game' ? view.violator : null)
 }
 
 interface Connection {
@@ -30,8 +46,16 @@ export const useModernArtStore = defineStore('modernArt', () => {
   const connection = shallowRef<Connection>()
   const games = shallowRef(new Map<string, RoomView>())
   /** 確認するまでゲームを停止する異常 */
-  const alerts = ref<string[]>([])
-  const error = ref('')
+  const raised = shallowRef<(() => string)[]>([])
+  /** 表示するときに訳すので、表示中に言語を切り替えても反映される */
+  const alerts = computed(() => raised.value.map(describe => describe()))
+  const failure = shallowRef<unknown>()
+  const error = computed(() => {
+    if (failure.value === undefined) {
+      return ''
+    }
+    return failure.value instanceof RejectedMove ? violationOf(failure.value.view) : describeError(failure.value)
+  })
   const busy = ref(false)
   /** 自動で試みた行動。二重の実行と、失敗時の無限の再試行を防ぐ */
   const attempted = new Set<string>()
@@ -113,9 +137,9 @@ export const useModernArtStore = defineStore('modernArt', () => {
   const startBlocker = computed(() => {
     const { undecided = [], players = [] } = lobby.value ?? {}
     if (undecided.length > 0) {
-      return `Waiting for ${undecided.map(person => person.name).join(', ')} to choose.`
+      return t('lobby.waitingToChoose', { names: listNames(undecided.map(person => person.name)) })
     }
-    return players.length < MIN_PLAYERS ? `At least ${MIN_PLAYERS} players are needed.` : ''
+    return players.length < MIN_PLAYERS ? t('lobby.notEnough', { count: MIN_PLAYERS }) : ''
   })
 
   const canStart = computed(() =>
@@ -155,11 +179,12 @@ export const useModernArtStore = defineStore('modernArt', () => {
 
   const canAct = computed(() => !busy.value && myTurn.value)
 
-  function raise (text: string): void {
+  function raise (describe: () => string): void {
+    const text = describe()
     if (alerts.value.includes(text)) {
       return
     }
-    alerts.value.push(text)
+    raised.value = [...raised.value, describe]
     console.warn('Game tampering detected:', text)
     app.snackbars.push({ text, color: 'error', timeout: -1 })
   }
@@ -178,7 +203,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
       const before = games.value.get(id)
       games.value = new Map(games.value).set(id, view)
       if (view.status === 'broken' && before?.status !== 'broken') {
-        raise(`Rule violation detected. ${view.violation}`)
+        raise(() => t('alert.violation', { reason: violationOf(view) }))
       }
       if (view.stage === 'game') {
         notifyGame(view, before?.stage === 'game' ? before : undefined)
@@ -201,26 +226,26 @@ export const useModernArtStore = defineStore('modernArt', () => {
     const bad = await findBadStep(setup.decks, secrets)
     results.set(start, bad === null ? 'ok' : 'failed')
     if (bad !== null && results === verified.value) {
-      raise('The deck of the last game was not shuffled correctly. Its result cannot be trusted.')
+      raise(() => t('alert.badDeck'))
     }
   }
 
   function notifyGame (view: GameView, before: GameView | undefined): void {
     if (view.outsiders.length > (before?.outsiders.length ?? 0)) {
-      raise('Someone outside the game tried to take an action. It was ignored.')
+      raise(() => t('alert.outsider'))
     }
     if (!before) {
       return
     }
     if (view.start !== before.start && before.history.length > 0) {
       app.snackbars.push({
-        text: 'Two players started the game at the same time, so it was dealt again.',
+        text: t('notice.restarted'),
         color: 'warning',
         timeout: -1,
       })
     }
     if (view.canceledBy !== null && !isOver(before)) {
-      app.snackbars.push({ text: `${view.players[view.canceledBy]!.name} canceled the game.`, color: 'warning' })
+      app.snackbars.push({ text: t('notice.canceled', { name: view.players[view.canceledBy]!.name }), color: 'warning' })
     }
   }
 
@@ -234,8 +259,8 @@ export const useModernArtStore = defineStore('modernArt', () => {
       log?.close()
       connection.value = undefined
       games.value = new Map()
-      alerts.value = []
-      error.value = ''
+      raised.value = []
+      failure.value = undefined
       closed.value = new Set()
       attempted.clear()
       openedCards.value = new Map()
@@ -244,19 +269,15 @@ export const useModernArtStore = defineStore('modernArt', () => {
     try {
       const opened: GameLog = new GameLog(room.yDoc.getArray<unknown>('gameLog/v3'), profile.identity, profile.log, {
         onChange: ids => void refresh(opened, ids),
-        onAlert: alert => raise(ALERT_TEXTS[alert]),
+        onAlert: alert => raise(() => t(ALERT_KEYS[alert])),
       })
       log = opened
       connection.value = { log, profile }
       room.awareness.setLocalStateField('publicKey', profile.identity.publicKey)
     } catch (error_) {
-      error.value = messageOf(error_)
+      failure.value = error_
     }
   }, { immediate: true, flush: 'sync' })
-
-  function messageOf (error_: unknown): string {
-    return error_ instanceof Error ? error_.message : String(error_)
-  }
 
   /** 署名して共有する。ルール違反や行き違いになる行動は、共有する前に取り消す */
   async function send (id: string, payload: Payload): Promise<void> {
@@ -265,29 +286,29 @@ export const useModernArtStore = defineStore('modernArt', () => {
       return
     }
     busy.value = true
-    error.value = ''
+    failure.value = undefined
     try {
       await log.append(id, payload, async entries => {
         const before = await replay(id, entries.slice(0, -1))
         // 山札の秘密の公開だけは、終了後に行う
         if (isOver(before) && payload.type !== 'disclose') {
-          throw new Error('The game is already over.')
+          throw new CodedError('error.gameOver')
         }
         if (before.stage === 'game' && (payload.type === 'choose' || payload.type === 'start')) {
-          throw new Error('The game has already started.')
+          throw new CodedError('error.gameStarted')
         }
         const view = await replay(id, entries)
         // report は、ゲームを止めるために送る
         if (view.status === 'broken' && payload.type !== 'report') {
-          throw new Error(view.violation ?? 'This action is not allowed.')
+          throw new RejectedMove(view)
         }
         const added = view.stage === 'game' && before.stage === 'game' && view.history.length > before.history.length
         if (view.stage === 'game' ? added && view.history.at(-1)!.stale : view.rejected.includes(myKey.value!)) {
-          throw new Error(view.stage === 'game' ? 'The game has just changed. Please try again.' : 'The game is full.')
+          throw new CodedError(view.stage === 'game' ? 'error.gameChanged' : 'error.gameFull')
         }
       })
     } catch (error_) {
-      error.value = messageOf(error_)
+      failure.value = error_
     } finally {
       busy.value = false
     }
@@ -345,7 +366,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
     try {
       profile.setSecret(hash, JSON.stringify({ amount, nonce }))
     } catch {
-      error.value = 'Your bid could not be saved in this browser.'
+      failure.value = new CodedError('error.bidUnsaved')
       return
     }
     await send(view.id, { type: 'commit', hash })
@@ -367,7 +388,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
         }
       }
     } catch (error_) {
-      error.value = messageOf(error_)
+      failure.value = error_
     } finally {
       automating = false
     }
@@ -418,7 +439,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
       return JSON.parse(saved)
     }
     if (!create) {
-      throw new Error('Your deck keys are missing from this browser, so you cannot continue this game.')
+      throw new CodedError('error.deckKeysMissing')
     }
     const secret = await createSecret()
     profile.setSecret(name, JSON.stringify(secret))
@@ -456,7 +477,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
     }
     const secret = profile.getSecret(hash)
     if (secret === null) {
-      throw new Error('Your bid is missing from this browser, so it cannot be revealed.')
+      throw new CodedError('error.bidMissing')
     }
     await send(view.id, { type: 'reveal', ...JSON.parse(secret) })
     return true
@@ -464,7 +485,7 @@ export const useModernArtStore = defineStore('modernArt', () => {
 
   /** 異常を確認したうえで再開する */
   function dismissAlerts (): void {
-    alerts.value = []
+    raised.value = []
     attempted.clear()
     void runAutomatic()
   }

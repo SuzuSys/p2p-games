@@ -6,8 +6,8 @@
 
     <v-card
       rounded="lg"
-      text="The game ends for everyone, and this cannot be undone. The other players will see that you canceled it."
-      title="Cancel this game?"
+      :text="t('cancel.text')"
+      :title="t('cancel.title')"
     >
       <template #actions>
         <v-btn @click="open = false">Keep playing</v-btn>
@@ -19,6 +19,7 @@
 
 <script setup lang="ts">
   import { ref } from 'vue'
+  import { t } from '@/plugins/i18n'
   import { useModernArtStore } from '@/stores/modernArt'
 
   const { id } = defineProps<{ id: string }>()

@@ -60,7 +60,9 @@
 <script setup lang="ts">
   import { toTypedSchema } from '@vee-validate/zod'
   import { useField, useForm } from 'vee-validate'
+  import { computed } from 'vue'
   import { z } from 'zod'
+  import { t } from '@/plugins/i18n'
   import { useAppStore } from '@/stores/app'
 
   const store = useAppStore()
@@ -70,21 +72,21 @@
   const PASSWORD_MAX = 32
 
   const { meta, isSubmitting, handleSubmit } = useForm({
-    validationSchema: toTypedSchema(z.object({
+    validationSchema: computed(() => toTypedSchema(z.object({
       roomId: z
         .string()
         .trim()
-        .min(ROOMID_MIN, `Room ID must be at least ${ROOMID_MIN} characters.`)
-        .max(ROOMID_MAX, `Room ID must be at most ${ROOMID_MAX} characters.`)
+        .min(ROOMID_MIN, t('form.roomIdMin', { min: ROOMID_MIN }))
+        .max(ROOMID_MAX, t('form.roomIdMax', { max: ROOMID_MAX }))
         .regex(
           /^[\w-]+$/,
-          'Room ID may only contain letters, numbers, underscores (_), and hyphens (-).',
+          t('form.roomIdChars'),
         ),
       password: z
         .string()
-        .min(1, 'Required.')
-        .max(PASSWORD_MAX, `Password must be at most ${PASSWORD_MAX} characters.`),
-    })),
+        .min(1, t('form.required'))
+        .max(PASSWORD_MAX, t('form.passwordMax', { max: PASSWORD_MAX })),
+    }))),
   })
 
   const roomId = useField('roomId')

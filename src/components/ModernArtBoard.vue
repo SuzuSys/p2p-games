@@ -17,15 +17,15 @@
     <v-alert
       v-if="store.missing.length > 0"
       density="compact"
-      :text="`Waiting for ${store.missing.map(player => player.name).join(', ')} to reconnect.`"
+      :text="t('game.reconnecting', { names: listNames(store.missing.map(player => player.name)) })"
       type="warning"
       variant="tonal"
     />
 
     <v-alert
-      v-if="view.status === 'broken'"
+      v-if="view.violation !== null"
       density="compact"
-      :text="`This game cannot continue. ${view.violation}`"
+      :text="t('game.broken', { reason: describeViolation(view.violation, view.violator) })"
       type="error"
       variant="tonal"
     />
@@ -33,7 +33,7 @@
     <v-alert
       v-if="view.canceledBy !== null"
       density="compact"
-      :text="`Canceled by ${nameOf(view.canceledBy)}`"
+      :text="t('game.canceledBy', { name: nameOf(view.canceledBy) })"
       type="warning"
       variant="tonal"
     />
@@ -42,7 +42,7 @@
       v-if="phase.type === 'finished'"
       density="compact"
       :text="finalMoney"
-      :title="`Winner: ${phase.winners.map(seat => nameOf(seat)).join(', ')}`"
+      :title="t('game.winner', { names: namesOf(phase.winners) })"
       type="success"
       variant="tonal"
     />
@@ -206,6 +206,7 @@
   import { currentOpenBid } from '@/games/modernArt/engine'
   import { ARTIST_COLORS, ARTIST_NAMES } from '@/games/modernArt/labels'
   import { type GameView, isDealing, isOver, waitingSeats } from '@/games/modernArt/session'
+  import { describeViolation, listNames, t } from '@/plugins/i18n'
   import { useModernArtStore } from '@/stores/modernArt'
   import ArtCard from './ArtCard.vue'
   import CancelGame from './CancelGame.vue'
@@ -222,11 +223,10 @@
   const bought = computed(() => state.value.collections.map(cards => ARTISTS
     .map(artist => ({ artist, count: cards.filter(card => CARDS[card]!.artist === artist).length }))
     .filter(({ count }) => count > 0)))
-  const finalMoney = computed(() => view.players
+  const finalMoney = computed(() => listNames(view.players
     .map(({ name }, seat) => ({ name, money: state.value.money[seat]! }))
     .toSorted((a, b) => b.money - a.money)
-    .map(({ name, money }) => `${name} ${money}`)
-    .join(', '))
+    .map(({ name, money }) => `${name} ${money}`)))
   const hand = computed(() => store.hand.toSorted((a, b) => (a.card ?? Infinity) - (b.card ?? Infinity)))
 
   const over = computed(() => isOver(view))
@@ -236,11 +236,11 @@
   const preparation = computed(() => {
     const { envelopes, numbers, decks, deals } = view.setup
     const players = view.players.length
-    const names = waiting.value.map(seat => nameOf(seat)).join(', ')
+    const names = namesOf(waiting.value)
     const done = [...envelopes, ...numbers, ...decks, ...(deals[0] ?? []).filter(Boolean)].filter(item => item !== null).length
     const text = numbers.includes(null)
-      ? `Drawing lots for the seats: ${names}`
-      : (decks.length < players * 2 ? `Shuffling: ${names}` : `Dealing: ${names}`)
+      ? t('game.drawingLots', { names })
+      : (decks.length < players * 2 ? t('game.shuffling', { names }) : t('game.dealing', { names }))
     return { text, percent: done / (players * 5) * 100 }
   })
 
@@ -250,17 +250,17 @@
     }
     switch (store.verified.get(view.start)) {
       case 'ok': {
-        return { text: 'Deck verified: it was shuffled correctly.', color: 'success', icon: 'mdi-shield-check' }
+        return { text: t('game.verified'), color: 'success', icon: 'mdi-shield-check' }
       }
       case 'failed': {
-        return { text: 'The deck was not shuffled correctly.', color: 'error', icon: 'mdi-shield-alert' }
+        return { text: t('game.notVerified'), color: 'error', icon: 'mdi-shield-alert' }
       }
       case 'checking': {
-        return { text: 'Verifying the deck...', color: undefined, icon: 'mdi-shield-search' }
+        return { text: t('game.verifying'), color: undefined, icon: 'mdi-shield-search' }
       }
       default: {
         const names = view.players.filter((_, seat) => view.setup.secrets[seat] === null).map(player => player.name)
-        return { text: `Waiting for ${names.join(', ')} to verify the deck.`, color: undefined, icon: 'mdi-shield-search' }
+        return { text: t('game.waitingToVerify', { names: listNames(names) }), color: undefined, icon: 'mdi-shield-search' }
       }
     }
   })
@@ -276,33 +276,37 @@
     return view.players[seat]!.name
   }
 
+  function namesOf (seats: number[]): string {
+    return listNames(seats.map(seat => nameOf(seat)))
+  }
+
   const message = computed(() => {
-    const names = waiting.value.map(seat => nameOf(seat)).join(', ')
+    const names = namesOf(waiting.value)
     if (isDealing(view)) {
-      return `Dealing: ${names}`
+      return t('game.dealing', { names })
     }
     switch (phase.value.type) {
       case 'play': {
-        return `${names}: choose a card to auction.`
+        return t('turn.play', { names })
       }
       case 'addSecond': {
-        return `${names}: add a second card by the same artist, or not.`
+        return t('turn.addSecond', { names })
       }
       case 'open': {
         const { seat, amount } = currentOpenBid(state.value)!
-        return `Open auction by ${nameOf(phase.value.auctioneer)}. Highest bid: ${amount} (${nameOf(seat)}). Waiting for ${names}.`
+        return t('turn.open', { auctioneer: nameOf(phase.value.auctioneer), amount, bidder: nameOf(seat), names })
       }
       case 'onceAround': {
         const { seat, amount } = phase.value.high
-        return `Once around by ${nameOf(phase.value.auctioneer)}. Highest bid: ${amount} (${nameOf(seat)}). ${names} to bid.`
+        return t('turn.onceAround', { auctioneer: nameOf(phase.value.auctioneer), amount, bidder: nameOf(seat), names })
       }
       case 'sealed': {
-        return `Sealed auction by ${nameOf(phase.value.auctioneer)}. Waiting for ${names}.`
+        return t('turn.sealed', { auctioneer: nameOf(phase.value.auctioneer), names })
       }
       case 'fixedPrice': {
         return phase.value.price === null
-          ? `${names}: set a price.`
-          : `Fixed price by ${nameOf(phase.value.auctioneer)}: ${phase.value.price}. ${names} to decide.`
+          ? t('turn.setPrice', { names })
+          : t('turn.fixedPrice', { auctioneer: nameOf(phase.value.auctioneer), price: phase.value.price, names })
       }
       default: {
         return ''
