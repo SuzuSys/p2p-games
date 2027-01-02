@@ -115,7 +115,10 @@
 
         <tbody>
           <tr v-for="artist in ARTISTS" :key="artist">
-            <td class="whitespace-nowrap">{{ ARTIST_NAMES[artist] }}</td>
+            <td>
+              <span class="artist" :style="{ color: ARTIST_COLORS[artist] }">{{ ARTIST_NAMES[artist] }}</span>
+            </td>
+
             <td v-for="round in ROUNDS" :key="round">{{ state.values[round - 1]?.[artist] ?? '' }}</td>
           </tr>
         </tbody>
@@ -409,6 +412,19 @@
 /* 長い名前は、この幅に収まるように省略される */
 .players th:first-child {
   width: 148px;
+}
+
+/* 獲得数のチップと同じ色にし、角と左端の帯で、押せない行の見出しだと分かるようにする */
+.artist {
+  display: block;
+  width: 88px;
+  padding-left: 6px;
+  border-left: 4px solid currentColor;
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
 }
 
 .hourglass {
